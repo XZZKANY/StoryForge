@@ -1,4 +1,4 @@
-import { decodeUtf8, stripBom, type ProjectReader } from '../readPort';
+import { decodeUtf8, decodeUtf8OrGb18030, stripBom, type ProjectReader } from '../readPort';
 import { platformTextBytes, type ProjectWriter } from '../writePort';
 import { DocxReadError, readDocxText } from './docx';
 import { iterProjectFiles, resolveProjectRoot } from './fsTools';
@@ -220,7 +220,7 @@ export async function readBreakdownSource(
   }
   if (raw.subarray(0, 1024).includes(0))
     throw new BookBreakdownError(`文件不是可解析文本：${name}`);
-  let text = decodeUtf8(raw);
+  let text = suffix === '.json' ? decodeUtf8(raw) : decodeUtf8OrGb18030(raw);
   if (suffix === '.json') {
     try {
       JSON.parse(text);

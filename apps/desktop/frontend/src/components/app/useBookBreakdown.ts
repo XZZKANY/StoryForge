@@ -74,10 +74,13 @@ export function useBookBreakdown({
       projectLifetime.current === lifetime && reportRevision.current === revision;
     const loadReport = async () => {
       try {
-        const raw = await TauriFileSystem.readProjectFile(
+        // 宿主读口按进程当前目录解析相对路径，要先拼成作品内的绝对路径。
+        const jsonPath = resolveProjectRelativePath(
           activeProject,
           '.storyforge/analysis/book-breakdown.json',
         );
+        if (!jsonPath) throw new Error('无法定位拆书报告');
+        const raw = await TauriFileSystem.readProjectFile(activeProject, jsonPath);
         if (!isCurrent()) return;
         const report = JSON.parse(raw) as BookBreakdownPreview;
         const statusResult = await executeIdeCommand('book.breakdown.status', {

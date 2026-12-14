@@ -75,6 +75,15 @@ test('switching projects hides the previous report while the new read is pending
   expect(latest.bookBreakdown).toBeNull();
 });
 
+test('the saved report is read by its absolute path inside the project', async () => {
+  vi.mocked(TauriFileSystem.readProjectFile).mockResolvedValueOnce('{"chapter_count":3}');
+  await render('D:/A');
+  expect(TauriFileSystem.readProjectFile).toHaveBeenCalledWith(
+    'D:/A',
+    'D:/A/.storyforge/analysis/book-breakdown.json',
+  );
+});
+
 test('late responses from a previous project cannot replace the current report', async () => {
   let finishOld!: (value: string) => void;
   vi.mocked(TauriFileSystem.readProjectFile).mockImplementationOnce(
