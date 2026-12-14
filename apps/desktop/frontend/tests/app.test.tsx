@@ -18,7 +18,10 @@ const editorTabsSource = readFileSync('src/components/app/useEditorWorkspaceTabs
 const projectCommandsSource = readFileSync('src/components/app/useProjectCommands.ts', 'utf8');
 const preferencesSource = readFileSync('src/components/app/useAppPreferences.ts', 'utf8');
 const assistantPanelSource = readFileSync('src/components/shell/AssistantPanelFrame.tsx', 'utf8');
-const commandPaletteSource = readFileSync('src/components/CommandPalette.tsx', 'utf8');
+const commandPaletteSource = readFileSync(
+  'src/components/command-palette/CommandPalette.tsx',
+  'utf8',
+);
 const appSource = [
   appContainerSource,
   appShellSource,
@@ -119,7 +122,7 @@ test('App 切换文件保留多标签 buffer，仅关闭或离开项目时确认
   );
   assert.match(
     editorTabsSource,
-    /confirmDiscardFiles\(openFiles, '切换项目', operation\)\)\s*\|\|\s*!operation\.current\(\)/,
+    /confirmDiscardFiles\(openFiles, '切换作品', operation\)\)\s*\|\|\s*!operation\.current\(\)/,
   );
   assert.doesNotMatch(appSource, /confirmDiscardDirtyEditor/);
 });

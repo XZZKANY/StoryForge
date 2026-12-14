@@ -1,5 +1,5 @@
 import { executionOutcomeFromResult } from '../../lib/api/execution-outcome';
-import { useCallback, useEffect, useRef } from 'react';
+import { useCallback, useRef } from 'react';
 
 import {
   emitFileSuggestion,
@@ -8,6 +8,7 @@ import {
 } from '../../lib/assistant-events';
 import { createRemoteFileSuggestion } from '../../lib/assistant-suggestions';
 import { getAgentRunSavePoints, type AgentResultMessage } from '../../lib/api-client';
+import { usePassiveMountedRef } from '../../lib/async-guards';
 import { resolveProjectRelativePath } from '../../lib/project-context';
 import {
   writingContextFromAgentResult,
@@ -70,13 +71,7 @@ export function useAgentRunRecovery(
   } = state;
 
   const recoveryRevision = useRef(0);
-  const alive = useRef(true);
-  useEffect(() => {
-    alive.current = true;
-    return () => {
-      alive.current = false;
-    };
-  }, []);
+  const alive = usePassiveMountedRef();
 
   const updateAgentStep = useCallback(
     (stepId: string, patch: Partial<AgentStep>) => {
@@ -146,7 +141,14 @@ export function useAgentRunRecovery(
         }
       }
     },
-    [agentRunIdRef, projectPathRef, assistantSessionIdRef, draftNonceRef, setAgentRunRecovery],
+    [
+      agentRunIdRef,
+      alive,
+      projectPathRef,
+      assistantSessionIdRef,
+      draftNonceRef,
+      setAgentRunRecovery,
+    ],
   );
 
   const applyResumedAgentResult = useCallback(
@@ -217,7 +219,7 @@ export function useAgentRunRecovery(
         );
         const filePath = resolveProposedPatchFilePath(projectPathRef.current, proposed.file_path);
         if (!filePath) {
-          const message = 'Agent 返回的修订目标不在当前项目内，已阻止写回。';
+          const message = 'AI 返回的修订目标不在当前作品内，没有写进文件。';
           textStream.settle(response.run_id, { kind: 'diagnostic', detail: message }, 'failed');
           emitSuggestionResult({
             filePath: proposed.file_path,
@@ -235,7 +237,7 @@ export function useAgentRunRecovery(
             filePath,
             before: proposed.before,
             after: proposed.after,
-            summary: response.agent_result.summary ?? 'Agent 已生成修订建议。',
+            summary: response.agent_result.summary ?? 'AI 已生成修订建议。',
             model: modelFromToolTrace(response),
             userIntent: response.user_message,
             assistantSessionId: response.assistant_session_id,
@@ -253,7 +255,7 @@ export function useAgentRunRecovery(
         emitSuggestionResult({
           filePath,
           status: 'ready',
-          message: response.agent_result.summary ?? 'Agent 已生成修订建议。',
+          message: response.agent_result.summary ?? 'AI 已生成修订建议。',
           assistantSessionId: response.assistant_session_id,
         });
         updateAgentStatus('waiting');

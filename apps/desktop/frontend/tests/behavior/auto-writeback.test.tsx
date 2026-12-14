@@ -7,15 +7,16 @@
  */
 import assert from 'node:assert/strict';
 import { createWritebackQueue } from '../../src/lib/writeback';
-import type { DiskBaseline } from '../../src/lib/tauri-fs';
+import type { DiskBaseline } from '../../src/lib/host/tauri-fs';
 import type { WritebackRequest } from '../../src/lib/writeback-receipt-types';
 import {
   createFixtureAudit,
   inspectFixtureReceipt,
   readFixtureAudit,
   writeFixtureReceipt,
-} from '../../src/lib/writeback-receipt-fixture';
+} from '../../src/lib/host/writeback-receipt-fixture';
 import { recordRevisionLoop } from '../../src/lib/author-loop';
+import { DiskDriftError, HostFileError } from '../../src/lib/host-file-errors';
 import { act } from 'react';
 import { useRef } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -28,6 +29,8 @@ const deletes: string[] = [];
 const droppedTabs: string[] = [];
 const calls: string[] = [];
 let snapshotFails = false;
+/** 宿主在写入前就拒掉（漂移拒写等）：带回执写入直接报错，不留回执。 */
+let hostWriteRejection: Error | null = null;
 let snapshotCreated = false;
 let versionHistoryOpened = 0;
 
@@ -44,11 +47,11 @@ const receiptFs = {
   },
 };
 
-vi.mock('../../src/lib/tauri-fs', () => ({
+vi.mock('../../src/lib/host/tauri-fs', () => ({
   TauriFileSystem: {
     createWritebackAudit: (project: string, id: string, content: string) =>
       createFixtureAudit(receiptFs, project, id, content),
-    pathExists: (path: string) => receiptFiles.has(path),
+    projectPathExists: (_project: string, path: string) => receiptFiles.has(path),
     readProjectFile: (_project: string, path: string) => receiptFs.readFile(path),
     readWritebackAudit: (project: string, request: WritebackRequest) =>
       readFixtureAudit(receiptFs, project, request),
@@ -60,6 +63,7 @@ vi.mock('../../src/lib/tauri-fs', () => ({
       expected: DiskBaseline,
       checkpoint: number | null,
     ) {
+      if (hostWriteRejection) throw hostWriteRejection;
       return writeFixtureReceipt(receiptFs, project, request, expected, checkpoint, async () => {
         await this.writeFileIfUnchanged(project, request.path, request.content, expected);
         receiptFiles.set(request.path, request.content);
@@ -79,7 +83,7 @@ vi.mock('../../src/lib/tauri-fs', () => ({
       if (
         expected.kind === 'missing' ? diskContent !== undefined : diskContent !== expected.content
       )
-        throw new Error('磁盘内容已变化');
+        throw new DiskDriftError(`磁盘内容已变化，已拒绝覆盖；请重新读取并处理冲突: ${path}`);
       diskContent = content;
       calls.push('write');
       writes.push({ path, content });
@@ -101,6 +105,27 @@ vi.mock('../../src/lib/versions', () => ({
   },
 }));
 
+/** 事实记账：记下交给它的「能不能出提示」，批量写章自动写进文件的那几章不该出。 */
+const factsNotify: Array<() => boolean> = [];
+vi.mock('../../src/lib/fact-write', async (load) => ({
+  ...(await load<typeof import('../../src/lib/fact-write')>()),
+  recordAcceptedChapterFacts: async (
+    _project: string | null,
+    _file: string,
+    _runId: string | undefined,
+    canNotify: () => boolean = () => true,
+  ) => {
+    factsNotify.push(canNotify);
+    return { snapshotPath: null, disputes: 0, added: 0, error: null };
+  },
+}));
+
+/** 带运行 id 的修订接受后要去引擎结算那次运行；这里不测结算，直接当没有可结算的。 */
+vi.mock('../../src/lib/suggestion-recovery', async (load) => ({
+  ...(await load<typeof import('../../src/lib/suggestion-recovery')>()),
+  settleSuggestionRun: async () => undefined,
+}));
+
 /** 接受补丁后会回调后端标连载计划；不 mock 就会打真 fetch。 */
 const planMarkArgs: Array<Record<string, unknown>> = [];
 let planMarkFails = false;
@@ -118,13 +143,23 @@ import {
   emitFileSuggestion,
 } from '../../src/lib/assistant-events';
 import { TOAST_EVENT, type ToastAction, type ToastDetail } from '../../src/lib/toast';
-import {
-  TRUNCATED_ACCEPT_CONFIRM_TIMEOUT_MS,
-  useSuggestionWriteback,
-} from '../../src/components/editor/useSuggestionWriteback';
-import { PatchReviewPanel } from '../../src/components/PatchReviewPanel';
+import { useSuggestionWriteback } from '../../src/components/editor/useSuggestionWriteback';
+import { TRUNCATED_ACCEPT_CONFIRM_TIMEOUT_MS } from '../../src/components/editor/useSuggestionState';
+import { PatchReviewPanel } from '../../src/components/editor/PatchReviewPanel';
 import { acceptPatchFromChat } from '../../src/components/chat-window/accept-patch';
 import { buildPatchHunks } from '../../src/lib/patch-hunks';
+import {
+  bindWriteBatchRun,
+  issueWriteBatchGrant,
+  revokeWriteBatchGrant,
+} from '../../src/lib/write-batch-grant';
+import { reconstructAgentResultFromEvents } from '../../src/lib/api/agent-run-events';
+import type { AgentResultMessage } from '../../src/lib/api/types';
+import { truncationWarningFromAgentResult } from '../../src/components/chat-window/review';
+import {
+  CHAPTER_TRUNCATION_WARNING,
+  chapterWriteRebuildEvents,
+} from '../support/chapter-write-rebuild-events';
 
 const PROJECT = 'D:/连载/末世吞噬';
 const FILE = 'D:/连载/末世吞噬/正文/第01章.md';
@@ -215,6 +250,7 @@ function Harness({ filePath, withPanel = false }: { filePath: string; withPanel?
       editorFontFamily="test-font"
       actionKind={writeback.actionState?.kind ?? null}
       error={writeback.actionError}
+      errorCause={writeback.actionErrorCause}
       truncationArmed={writeback.truncationAcceptArmed}
       onCancelTruncatedAccept={writeback.cancelTruncatedAccept}
       onAccept={writeback.handleAcceptSuggestion}
@@ -275,9 +311,11 @@ beforeEach(() => {
   calls.length = 0;
   toasts.length = 0;
   snapshotFails = false;
+  hostWriteRejection = null;
   snapshotCreated = false;
   planMarkArgs.length = 0;
   planMarkFails = false;
+  factsNotify.length = 0;
   versionHistoryOpened = 0;
   editorContent = BEFORE;
   diskContent = BEFORE;
@@ -703,4 +741,155 @@ test('没有截断警告的补丁照旧点一次就写', async () => {
   await clickAccept();
   assert.deepEqual(writes, [{ path: FILE, content: AFTER }]);
   assert.equal(container.querySelector('[data-testid="patch-truncation-confirm"]'), null);
+});
+
+test('宿主漂移拒写一路带着类型到补丁面板：不提示可重试；换成写盘失败才提示', async () => {
+  act(() => root.render(<Harness key="panel" filePath={FILE} withPanel />));
+  await act(async () => {
+    emitFileSuggestion(suggestion({ requiresConfirmation: true }));
+  });
+  const status = () =>
+    container.querySelector('[data-testid="patch-action-status"]')?.textContent ?? '';
+  const drift = `磁盘内容已变化，已拒绝覆盖；请重新读取并处理冲突: ${FILE}`;
+
+  hostWriteRejection = new DiskDriftError(drift);
+  await clickAccept();
+  assert.deepEqual(writes, []);
+  assert.equal(status(), `操作失败：接受失败: ${drift}`);
+
+  hostWriteRejection = new HostFileError('无法写入文件: 拒绝访问。 (os error 5)');
+  await clickAccept();
+  assert.deepEqual(writes, []);
+  assert.equal(status(), '操作失败：接受失败: 无法写入文件: 拒绝访问。 (os error 5)，可重试');
+});
+
+test('登记写入后才撞上的漂移落成回执：补丁面板同样不提示可重试，再点一次也一样', async () => {
+  act(() => root.render(<Harness key="panel" filePath={FILE} withPanel />));
+  await act(async () => {
+    emitFileSuggestion(suggestion({ requiresConfirmation: true }));
+  });
+  const status = () =>
+    container.querySelector('[data-testid="patch-action-status"]')?.textContent ?? '';
+  // 回执替身不做登记前的比对，磁盘被改过就落成 not_written 回执，等同宿主登记意图之后才撞上漂移。
+  diskContent = '作者在别处改过的一章。';
+  const drift = `磁盘内容已变化，已拒绝覆盖；请重新读取并处理冲突: ${FILE}`;
+  const expected = `操作失败：接受失败: 上次写入被拒绝，文件没有改动；请重新读取并生成修订。${drift}`;
+
+  await clickAccept();
+  assert.deepEqual(writes, []);
+  assert.equal(status(), expected);
+  const stored = [...receiptFiles]
+    .filter(([path]) => path.includes('/writeback-receipts/'))
+    .map(([, raw]) => JSON.parse(raw).receipt);
+  assert.deepEqual(
+    stored.map((receipt) => [receipt.state, receipt.detailKind]),
+    [['not_written', 'drift']],
+  );
+
+  await clickAccept();
+  assert.deepEqual(writes, []);
+  assert.equal(status(), expected, '再点读的是落盘的回执，仍按漂移处理');
+});
+
+/** 批量写章这一批的授权，登记上这一轮的运行 id（调度器发起每一章时就是这么做的）。 */
+function batchRun(runId: string) {
+  const grant = issueWriteBatchGrant({
+    projectPath: PROJECT,
+    batchId: 'write-batch-1',
+    targets: ['正文/第01章.md'],
+  });
+  bindWriteBatchRun(grant, runId);
+  return grant;
+}
+
+test('批量写章自动写进文件的那一章：不逐章弹撤销提示，事实记账也不出提示，撤销在清单上', async () => {
+  const grant = batchRun('run-batch');
+  try {
+    await act(async () => {
+      emitFileSuggestion(suggestion({ requiresConfirmation: false, runId: 'run-batch' }));
+    });
+    await settle();
+    assert.deepEqual(writes, [{ path: FILE, content: AFTER }], '批量的这一章照常写进文件');
+    assert.deepEqual(
+      toasts.filter((toast) => toast.action).map((toast) => toast.action!.label),
+      [],
+      '批量写进文件的章不弹带撤销的提示',
+    );
+    assert.equal(factsNotify.length, 1);
+    assert.equal(factsNotify[0](), false, '事实记账也不出「撤销记账」提示');
+    assert.ok(
+      toasts.some((toast) =>
+        toast.message.startsWith('已写入当前文件 · 已留写前快照，撤销在批量写章的清单上'),
+      ),
+      `收尾那句要指向清单，实际：${toasts.map((toast) => toast.message).join(' | ')}`,
+    );
+  } finally {
+    revokeWriteBatchGrant(grant);
+  }
+});
+
+test.each([
+  ['不是批量发起的自动写进', 'run-other', false, false],
+  ['批量这一轮要作者点接受、作者手动接受', 'run-confirm', true, false],
+  ['这一批停下（授权撤销）以后才写进', 'run-late', false, true],
+])('%s：照旧弹撤销提示', async (_name, runId, manual, revokedFirst) => {
+  const grant = runId === 'run-other' ? null : batchRun(runId);
+  if (revokedFirst) revokeWriteBatchGrant(grant);
+  try {
+    await act(async () => {
+      emitFileSuggestion(suggestion({ requiresConfirmation: manual, runId }));
+    });
+    if (manual)
+      await act(async () => {
+        emitAcceptCurrentFileSuggestion();
+      });
+    await settle();
+    assert.deepEqual(writes, [{ path: FILE, content: AFTER }]);
+    assert.equal(lastActionableToast().label, '撤销', '撤销提示照旧弹');
+    assert.equal(factsNotify.length, 1);
+    assert.equal(factsNotify[0](), true, '事实记账的提示照旧出');
+  } finally {
+    revokeWriteBatchGrant(grant);
+  }
+});
+
+/** 断线后按事件表重建的写章结果：取警告的路与对话窗一致，交给编辑器横幅。 */
+async function showRebuiltChapterPatch(truncationWarning: Record<string, unknown> | null) {
+  const rebuilt = reconstructAgentResultFromEvents(
+    chapterWriteRebuildEvents({
+      patch: { id: 'chapter-writing-1', file_path: FILE, before: BEFORE, after: AFTER },
+      truncationWarning,
+    }),
+    { sessionId: 'agent-session', runId: 'run-1' },
+  ) as AgentResultMessage;
+  act(() => root.render(<Harness key="panel" filePath={FILE} withPanel />));
+  await act(async () => {
+    emitFileSuggestion(
+      suggestion({
+        id: 'chapter-writing-1',
+        requiresConfirmation: rebuilt.agent_result.requires_user_confirmation,
+        truncationWarning: truncationWarningFromAgentResult(rebuilt) ?? undefined,
+      }),
+    );
+  });
+}
+
+test('断线重建的写章结果停在半句：同样红色警告、两步确认', async () => {
+  await showRebuiltChapterPatch(CHAPTER_TRUNCATION_WARNING);
+  assert.match(
+    container.querySelector('[data-testid="patch-truncation-warning"]')?.textContent ?? '',
+    /疑似没写完/,
+  );
+  await clickAccept();
+  assert.deepEqual(writes, [], '第一次点不能写盘');
+  assert.equal(acceptButton().textContent, '仍然整份接受');
+  await clickAccept();
+  assert.deepEqual(writes, [{ path: FILE, content: AFTER }]);
+});
+
+test('断线重建的写章结果收句：没有截断警告，点一次就写', async () => {
+  await showRebuiltChapterPatch(null);
+  assert.equal(container.querySelector('[data-testid="patch-truncation-warning"]'), null);
+  await clickAccept();
+  assert.deepEqual(writes, [{ path: FILE, content: AFTER }]);
 });

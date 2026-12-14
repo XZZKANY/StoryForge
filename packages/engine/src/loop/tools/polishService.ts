@@ -5,7 +5,14 @@ import {
   buildAuthorEditPolicy,
   type AuthorEditPolicy,
 } from '../../kernel/authorEditPolicy';
-import { dumpJson, InputDomainError, isJsonObject, JsonFloat, parseJson } from '../../kernel/json';
+import {
+  dumpJson,
+  InputDomainError,
+  isJsonObject,
+  JsonFloat,
+  parseModelJson,
+  type Obj,
+} from '../../kernel/json';
 import {
   applyDeterministicPolish,
   POLISH_GATE_VERSION,
@@ -18,13 +25,11 @@ import {
   type PolishDecision,
   type PolishFacts,
 } from '../../kernel/polishing';
-import { PYTHON_WHITESPACE, pythonStrip } from '../../kernel/pythonText';
+import { pythonStrip } from '../../kernel/pythonText';
 import { envValue, type LlmSource } from '../../llm/config';
 import { ChatMessage, ProviderError, type ChatRequest, type TokenUsage } from '../../llm/contracts';
 import type { LlmProvider } from '../../llm/openaiCompatible';
 import { LlmError } from '../../llm/payload';
-
-type Obj = { [key: string]: unknown };
 
 /** 专用润色模型槽位不完整，且作者没有授权本次借用主模型。 */
 export class PolishLlmNotConfiguredError extends Error {
@@ -264,11 +269,6 @@ function polishRequest(
   };
 }
 
-const JSON_FENCE = new RegExp(
-  `^${PYTHON_WHITESPACE}*\`\`\`(?:json)?${PYTHON_WHITESPACE}*([\\s\\S]*?)${PYTHON_WHITESPACE}*\`\`\`${PYTHON_WHITESPACE}*$`,
-  'iu',
-);
-
 /** Python 的 `item.get("index") != expected`：True == 1、2.0 == 2。 */
 function sameIndex(value: unknown, expected: number): boolean {
   if (typeof value === 'boolean') return Number(value) === expected;
@@ -281,12 +281,9 @@ function parsePolishedResponse(
   content: string,
   policy: AuthorEditPolicy,
 ): string {
-  let raw = pythonStrip(content);
-  const fenced = JSON_FENCE.exec(raw);
-  if (fenced !== null) raw = fenced[1];
   let payload: unknown;
   try {
-    payload = parseJson(raw, 'polish');
+    payload = parseModelJson(content, { source: 'polish', fence: 'blockPython' });
   } catch (error) {
     if (!(error instanceof InputDomainError)) throw error;
     throw new InvalidPolishModelResponseError('model response is not JSON');
@@ -324,13 +321,13 @@ const ONLINE_FAILURE_TEXT: { [code: string]: string } = {
 
 export function polishSummary(result: ControlledPolishResult): string {
   const { status } = result.decision;
-  if (status === 'accepted') return '润色候选已通过相对原文质量门禁，已生成可审阅补丁。';
-  if (status === 'degraded') return '在线候选不可用或未通过门禁，已生成明确标注的本地降级补丁。';
+  if (status === 'accepted') return '润色候选已通过相对原文质量门禁，已生成可审阅修订。';
+  if (status === 'degraded') return '在线候选不可用或未通过门禁，已生成明确标注的本地降级修订。';
   if (status === 'noop') {
     // 在线没调通、本地规则又没改动时也是 noop：要让作者知道模型失败了，不能说成「候选一致」。
     const failure = ONLINE_FAILURE_TEXT[result.onlineFailure ?? ''];
     if (failure) return `${failure}，本地规则也没有产生改动；原文保持不变。`;
-    return '润色候选与原文一致，没有生成空补丁。';
+    return '润色候选与原文一致，没有生成空修订。';
   }
   if (result.onlineFailure === 'polish_model_not_configured')
     return '专用润色模型尚未配置，且本地规则没有产生合格改动；原文保持不变。';
@@ -349,7 +346,7 @@ export function validatePolishablePath(path: string): string {
     /^[A-Za-z]:\//.test(normalized) ||
     normalized.includes('://')
   )
-    throw new RangeError('润色目标必须是项目内相对路径。');
+    throw new RangeError('润色目标必须是作品内相对路径。');
   const forbidden = new Set([
     '.storyforge',
     'evidence',

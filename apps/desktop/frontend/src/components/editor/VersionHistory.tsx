@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
+import { useAsyncEffect } from '../../lib/async-guards';
 import { buildGraph, type BranchManifest, type GraphNode } from '../../lib/branches';
 import { buildPatchHunks, type PatchHunk } from '../../lib/patch-hunks';
 import {
@@ -9,11 +10,11 @@ import {
   type VersionState,
 } from '../../lib/versions';
 import { PanelError } from '../shell/PanelError';
-import { BranchCanvas } from '../BranchCanvas';
+import { BranchCanvas } from './BranchCanvas';
 import { Clock, X } from '../icons/shell-icons';
 import { versionLabel } from '../../lib/version-label';
 import { LiveStatus } from '../shell/LiveStatus';
-import { IconButton } from '../ui';
+import { Button, IconButton, PlainButton } from '../ui';
 
 export function formatTimestamp(ms: number): string {
   const d = new Date(ms);
@@ -23,7 +24,7 @@ export function formatTimestamp(ms: number): string {
 
 function versionTrace(v: VersionEntry): string {
   return [
-    v.patchId ? `补丁 ${v.patchId}` : null,
+    v.patchId ? `修订 ${v.patchId}` : null,
     v.assistantSessionId ? `会话 ${v.assistantSessionId}` : null,
     v.issueIds?.length ? v.issueIds.join(', ') : null,
   ]
@@ -98,7 +99,7 @@ export function VersionHistory({
 
   // 「对比当前」：读该快照，与编辑器实时正文 diff（before=当前 → after=此版，即恢复会怎样改）。再点收起。
   const readEntryState = async (entry: VersionEntry): Promise<VersionState> => {
-    if (!projectPath) throw new Error('未打开项目，无法读取版本');
+    if (!projectPath) throw new Error('未打开作品，无法读取版本');
     return await readVersionState(projectPath, entry);
   };
 
@@ -123,23 +124,22 @@ export function VersionHistory({
     }
   };
 
-  useEffect(() => {
-    let cancelled = false;
-    void (async () => {
-      try {
-        const list = await listVersions(projectPath, filePath);
-        if (!cancelled) {
-          setVersionState({ scope, items: list });
-          setError(null);
+  useAsyncEffect(
+    (isCurrent) => {
+      void (async () => {
+        try {
+          const list = await listVersions(projectPath, filePath);
+          if (isCurrent()) {
+            setVersionState({ scope, items: list });
+            setError(null);
+          }
+        } catch (err) {
+          if (isCurrent()) setError(err instanceof Error ? err.message : '读取版本失败');
         }
-      } catch (err) {
-        if (!cancelled) setError(err instanceof Error ? err.message : '读取版本失败');
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [projectPath, filePath, retryNonce, scope]);
+      })();
+    },
+    [projectPath, filePath, retryNonce, scope],
+  );
 
   const retryLoad = () => {
     setError(null);
@@ -197,16 +197,15 @@ export function VersionHistory({
         <span className="text-sm font-semibold">版本记录</span>
         <div className="ml-auto flex items-center gap-1" data-testid="version-view-toggle">
           {(['list', 'graph'] as const).map((value) => (
-            <button
+            <PlainButton
               key={value}
-              type="button"
               aria-pressed={viewMode === value}
               className={`rounded-md px-2 py-1 text-xs transition-colors ${viewMode === value ? 'bg-elevated text-foreground' : 'text-muted hover:bg-elevated'}`}
               onClick={() => setViewMode(value)}
               data-testid={`version-view-${value}`}
             >
               {value === 'list' ? '列表' : '分支图'}
-            </button>
+            </PlainButton>
           ))}
         </div>
         <IconButton
@@ -255,17 +254,16 @@ export function VersionHistory({
             data-testid="version-source-filter"
           >
             {(['all', 'Editor', 'Agent'] as const).map((value) => (
-              <button
+              <PlainButton
                 key={value}
-                type="button"
                 aria-pressed={sourceFilter === value}
-                title={value === 'Agent' ? 'Agent 操作产生的快照' : undefined}
+                title={value === 'Agent' ? 'AI 操作产生的快照' : undefined}
                 className={`rounded-md px-2 py-1 text-xs transition-colors ${sourceFilter === value ? 'bg-elevated text-foreground' : 'text-muted hover:bg-elevated'}`}
                 onClick={() => setSourceFilter(value)}
                 data-testid={`version-filter-${value}`}
               >
                 {value === 'all' ? '全部' : value === 'Editor' ? '手动' : 'AI'}
-              </button>
+              </PlainButton>
             ))}
           </div>
           <div className="flex-1 overflow-y-auto p-2">
@@ -316,7 +314,7 @@ export function VersionHistory({
                         {v.checkpoint && (
                           <span
                             className="flex-shrink-0 rounded-sm border border-border px-1 text-2xs text-muted"
-                            title="Agent 动手前的检查点，不会被日常保存挤掉"
+                            title="AI 动手前的检查点，不会被日常保存挤掉"
                             data-testid="version-checkpoint-badge"
                           >
                             检查点
@@ -334,11 +332,11 @@ export function VersionHistory({
                       </span>
                       <div className="flex flex-shrink-0 items-center gap-1.5">
                         {getCurrentContent && (
-                          <button
+                          <Button
                             disabled={!!v.unavailableReason || previewLoadingPath !== null}
                             onClick={() => void togglePreview(v)}
                             title="与编辑器当前内容对比"
-                            className="rounded-md border border-border px-2 py-1 text-xs text-muted transition-colors hover:bg-elevated hover:text-foreground"
+                            size="xs"
                             data-testid="version-preview-toggle"
                           >
                             {previewLoadingPath === v.path
@@ -346,16 +344,17 @@ export function VersionHistory({
                               : preview?.path === v.path
                                 ? '收起'
                                 : '对比当前'}
-                          </button>
+                          </Button>
                         )}
-                        <button
+                        <Button
                           disabled={busyPath !== null || !!v.unavailableReason}
                           aria-busy={busyPath === v.path || undefined}
                           onClick={() => void restore(v)}
-                          className="interactive-press rounded-md bg-accent px-2.5 py-1 text-xs text-accent-foreground transition-colors hover:bg-accent/90 disabled:cursor-not-allowed disabled:opacity-50"
+                          variant="primary"
+                          size="compact"
                         >
                           {busyPath === v.path ? '恢复中…' : v.created ? '恢复为不存在' : '恢复'}
-                        </button>
+                        </Button>
                       </div>
                     </div>
                     <div

@@ -1,9 +1,9 @@
 import { useCallback, useRef, type CSSProperties } from 'react';
 
-import { ChatWindow } from '../ChatWindow';
-import { CommandPalette } from '../CommandPalette';
+import { ChatWindow } from '../chat-window/ChatWindow';
+import { CommandPalette } from '../command-palette/CommandPalette';
 import { PROSE_MEASURE_LABELS } from '../editor/options';
-import { SettingsView } from '../SettingsView';
+import { SettingsView } from '../settings/SettingsView';
 import { ActivityBar } from '../shell/ActivityBar';
 import { AssistantPanelFrame } from '../shell/AssistantPanelFrame';
 import type { CenterTab } from '../shell/EditorTabs';
@@ -38,7 +38,6 @@ import { useBookTitles } from './useBookTitles';
 import { NewProjectDialog } from './NewProjectDialog';
 import { useKnowledgeInbox } from './useKnowledgeInbox';
 import type { MainSurface, AppShellProps } from './app-shell-types';
-export type { ObservatoryHandle } from './app-shell-types';
 import { WritingWorkspace } from './WritingWorkspace';
 
 export function AppShell({
@@ -276,7 +275,7 @@ export function AppShell({
                     />
                   ) : (
                     <p className="px-3 py-4 text-2xs leading-relaxed text-subtle">
-                      打开项目后可填写封面、简介与字数目标。
+                      打开作品后可填写封面、简介与字数目标。
                     </p>
                   )
                 }
@@ -302,7 +301,7 @@ export function AppShell({
                     />
                   ) : (
                     <p className="px-3 py-4 text-2xs leading-relaxed text-subtle">
-                      打开项目后可查看按阅读序排列的章节。
+                      打开作品后可查看按阅读序排列的章节。
                     </p>
                   )
                 }
@@ -338,7 +337,7 @@ export function AppShell({
                     />
                   ) : (
                     <p className="px-3 py-4 text-2xs leading-relaxed text-subtle">
-                      打开项目后可查看世界线观测镜。
+                      打开作品后可查看世界线观测镜。
                     </p>
                   )
                 }
@@ -455,6 +454,7 @@ export function AppShell({
           projectPath={activeProject}
           currentFile={currentFile}
           onClose={() => setPalette(null)}
+          onModeChange={setPalette}
           onOpenFile={tabs.openFile}
           onOpenProject={commands.handleOpenProject}
           onInitializeProject={commands.handleInitializeStoryProject}

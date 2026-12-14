@@ -4,26 +4,30 @@ import { test } from 'vitest';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 
+import { ChatWindow } from '../src/components/chat-window/ChatWindow';
+import { AgentRunRecoveryPanel } from '../src/components/chat-window/panels';
+import { buildAgentRunRecoveryDisplay } from '../src/components/chat-window/recovery';
+import { buildStableAgentRequestPayload } from '../src/components/chat-window/request-payload';
 import {
-  AgentRunRecoveryPanel,
-  buildAgentRunRecoveryDisplay,
-  buildStableAgentRequestPayload,
-  ChatWindow,
   displayFromResumeDiagnostic,
-  extractIssueScopeFromInstruction,
-  filePathFromAgentResult,
-  lengthHintFromAgentResult,
-  repairPatchApproval,
-  reviewIssuesFromReport,
-  resolveProposedPatchFilePath,
-  shouldApplyAgentControlAck,
-  scopeWarningFromAgentResult,
   statusFromAgentResult,
   stepsFromResumedAgentResult,
+} from '../src/components/chat-window/resumed-result';
+import {
+  extractIssueScopeFromInstruction,
+  lengthHintFromAgentResult,
+  reviewIssuesFromReport,
+  scopeWarningFromAgentResult,
   truncationWarningFromAgentResult,
+} from '../src/components/chat-window/review';
+import {
+  filePathFromAgentResult,
+  repairPatchApproval,
+  resolveProposedPatchFilePath,
+  shouldApplyAgentControlAck,
   writableFilePatch,
-} from '../src/components/ChatWindow';
-import { ConversationHeader } from '../src/components/chat-window/panels';
+} from '../src/components/chat-window/agent-result';
+import { ConversationHeader } from '../src/components/chat-window/ConversationHeader';
 import type { AgentRunSavePointProjection } from '../src/lib/api-client';
 
 function emptyContextBundle(projectRoot: string) {
@@ -300,6 +304,33 @@ test('agent run recovery display keeps failed run without checkpoint conservativ
   assert.equal(recovery.boundaryText, '最近失败：provider timeout');
 });
 
+test('agent run recovery display names the chapter-writing pending call in plain words', () => {
+  const recovery = buildAgentRunRecoveryDisplay(
+    savePointProjection({
+      status: 'failed',
+      recoverability: { terminal_event_id: 9, resume_strategy: 'manual_restart_required' },
+      runtime_recovery: {
+        manual_restart_required: true,
+        latest_pending_call: {
+          artifact_id: 12,
+          intent: 'chapter.write',
+          pending_tool: 'chapter.write.brief_confirm',
+        },
+        latest_pending_call_resolution: {
+          pending_tool: 'chapter.write.brief_confirm',
+          result_status: 'completed',
+        },
+      },
+    }),
+  );
+
+  assert.ok(recovery);
+  assert.equal(recovery.pendingText, '待恢复调用：接着起草本章 #12');
+  assert.equal(recovery.boundaryText, '已恢复：接着起草本章 · completed');
+  const html = renderToStaticMarkup(React.createElement(AgentRunRecoveryPanel, { recovery }));
+  assert.doesNotMatch(html, /brief_confirm/);
+});
+
 test('resumed agent result maps to completed recovery steps when no confirmation is needed', () => {
   const response = {
     type: 'agent_result',
@@ -343,7 +374,7 @@ test('resumed stopped run tells the author it stopped, not the runner boundary',
     tool_trace: [],
     proposed_patch: null,
     agent_result: {
-      summary: 'AgentRun 已在 before_stream_yield 边界停止。',
+      summary: 'AI 已在 before_stream_yield 边界停止。',
       requires_user_confirmation: false,
       runtime_interrupted: true,
     },
@@ -382,7 +413,7 @@ test('resumed agent result preserves waiting status for confirmation results', (
   const steps = stepsFromResumedAgentResult(response);
   assert.equal(steps[0].detail, '已从暂停处恢复继续');
   assert.equal(steps.at(-1)?.status, 'waiting');
-  assert.match(steps.at(-1)?.detail ?? '', /编辑器里确认 diff/);
+  assert.match(steps.at(-1)?.detail ?? '', /编辑器的对比里确认/);
 });
 
 test('resumed file patch projects its target into the approval step', () => {
@@ -424,6 +455,17 @@ test('resume diagnostic display keeps run waiting when resume command is prematu
   assert.equal(display.status, 'waiting');
   assert.match(display.message, /还没能恢复/);
   assert.match(display.message, /file\.review/);
+});
+
+test('resume diagnostic display names the chapter-writing pending call in plain words', () => {
+  const display = displayFromResumeDiagnostic({
+    reason: 'run_not_resumed',
+    intent: 'chapter.write',
+    pending_tool: 'chapter.write.brief_confirm',
+    requires_manual_restart: false,
+  });
+
+  assert.equal(display.message, '恢复尚未执行：本轮还没能恢复继续（接着起草本章）。');
 });
 
 test('control ack guard ignores stale or mismatched run acknowledgements', () => {
@@ -579,7 +621,7 @@ test('scope warning is extracted from agent_result for the patch panel', () => {
       summary: '已修订。',
       scope_warning: {
         message:
-          '本次定向修订改动了约 100% 的原文行（4/4 行），可能超出指定范围，请在 diff 面板逐块核对后再接受。',
+          '本次定向修订改动了约 100% 的原文行（4/4 行），可能超出指定范围，请在对比里逐块核对后再接受。',
         drift_ratio: 1.0,
       },
     },
@@ -751,7 +793,7 @@ test('ChatWindow 在无项目时禁用 composer 并提示打开项目后即可�
       assistantSessionId: null,
     }),
   );
-  assert.match(html, /打开项目后即可使用 StoryForge/);
+  assert.match(html, /打开作品后即可使用 StoryForge/);
 });
 
 test('ChatWindow 根容器锁定高度，消息流不能把右栏状态栏挤走', () => {
@@ -830,7 +872,7 @@ test('repair patch proposal is surfaced with an executable approval command', ()
   });
   assert.ok(withoutCommand);
   assert.equal(withoutCommand.command, null);
-  assert.match(withoutCommand.summary, /无法从对话内写回/);
+  assert.match(withoutCommand.summary, /无法从对话内写进文件/);
 
   // file_revision 走既有 diff 面板路径，不归 repair patch 处理。
   assert.equal(

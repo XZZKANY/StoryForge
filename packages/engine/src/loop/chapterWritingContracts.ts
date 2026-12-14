@@ -1,5 +1,6 @@
-import { compareManuscriptPaths } from '@storyforge/project-core';
+import { compareManuscriptPaths, countProseChars } from '@storyforge/project-core';
 import { selectWrittenFacts, type WrittenFact } from '../kernel/canonContext';
+import { chapterOutlineSource, type ChapterOutline } from '../kernel/chapterOutline';
 import { FsToolError, resolveProjectRoot } from '../kernel/fsTools';
 import { resolveNewProjectFile } from '../kernel/fsProjectTools';
 import { normcase } from '../kernel/generationSources';
@@ -9,30 +10,31 @@ import {
   InputDomainError,
   isJsonObject,
   parseJson,
+  parseModelJson,
+  type JsonObject,
+  type JsonValue,
+  type Obj,
 } from '../kernel/json';
 import { iterManuscriptFiles, previousChapterTail } from '../kernel/previousChapter';
 import { MAX_READ_BYTES, ProjectTreeError } from '../kernel/projectTree';
-import { PYTHON_WHITESPACE, pythonStrip } from '../kernel/pythonText';
+import { codePoints, PYTHON_WHITESPACE, pythonStrip } from '../kernel/pythonText';
 import { locateQuote } from '../kernel/quoteLocation';
 import { buildPlan, nextChapter, type PlannedChapter, type SerialPlan } from '../kernel/serialPlan';
-import {
-  pickWritingSkills,
-  WRITING_SKILL_PICK_MAX,
-  type WritingSkill,
-} from '../kernel/writingSkills';
-import { ProjectReadError, type ProjectReader } from '../readPort';
-import { chapterChars } from './chapterCheckProtocol';
+import type { AvailableWritingStyle } from '../kernel/availableWritingStyles';
+import { pickWritingSkills, WRITING_SKILL_PICK_MAX } from '../kernel/writingSkills';
+import { decodeUtf8, ProjectReadError, type ProjectReader } from '../readPort';
 import { AgentOrchestrationError } from './runPayloads';
-
-type Obj = { [key: string]: unknown };
-const points = (text: string) => Array.from(text);
 
 export const CHAPTER_BRIEF_ARTIFACT_KIND = 'chapter_brief';
 export const CHAPTER_CHECK_ARTIFACT_KIND = 'chapter_check';
 export const CHAPTER_CANDIDATE_ARTIFACT_KIND = 'chapter_candidate';
 export const CHAPTER_WRITE_INTENT = 'chapter.write';
-/** 章纲停下等确认时写进会话的那句话的开头；章纲读对话节选时以它为上一章的分界。 */
-export const BRIEF_READY_PREFIX = 'Chapter Brief 已准备：';
+/** 章纲拟好时写进会话的那句话的开头；章纲读对话节选时以它为上一章的分界。 */
+export const BRIEF_READY_PREFIX = '章纲已准备：';
+/** 10-31 前写进会话的是这个说法，旧会话里还留着，分界照认。 */
+const LEGACY_BRIEF_READY_PREFIX = 'Chapter Brief 已准备：';
+const isBriefReady = (text: string) =>
+  text.startsWith(BRIEF_READY_PREFIX) || text.startsWith(LEGACY_BRIEF_READY_PREFIX);
 /** 修复步骤借修订链路写进会话的指令开头：不是作者说的话。 */
 export const REPAIR_INSTRUCTION_PREFIX =
   '按已确认 Chapter Brief 修复以下硬失败，只改必要处并输出完整正文：';
@@ -49,7 +51,7 @@ const MAX_ITEM_CHARS = 300;
 /** Python 的 value.strip()[:limit]，空串视为没有。 */
 export function textValue(value: unknown, limit: number): string | null {
   if (typeof value !== 'string' || !pythonStrip(value)) return null;
-  return points(pythonStrip(value)).slice(0, limit).join('');
+  return codePoints(pythonStrip(value)).slice(0, limit).join('');
 }
 
 export function textList(value: unknown): string[] {
@@ -80,7 +82,7 @@ function decimalValue(digits: string): number {
   return value;
 }
 
-function chapterOrdinalFromPath(relative: string): number | null {
+export function chapterOrdinalFromPath(relative: string): number | null {
   const match = ORDINAL.exec(relative.split('/').pop() ?? relative);
   if (match === null) return null;
   const value = decimalValue(match[1]);
@@ -126,11 +128,15 @@ async function relativePath(
       return (await reader.resolveProjectPath(root, text)).resolvedRelativePath;
     } catch (error) {
       if (!(error instanceof ProjectReadError)) throw error;
-      throw new AgentOrchestrationError('目标章节不在当前项目内。');
+      throw new AgentOrchestrationError('目标章节不在当前作品内。');
     }
   }
   return lexicalPosix(text, platform);
 }
+
+/** 计划里一章的目标文件：记过落盘路径就用它，没记过按章序取 `正文/第NNN章.md`。批量写章列目标也用这一条。 */
+export const plannedChapterPath = (chapter: Pick<PlannedChapter, 'ordinal' | 'declaredPath'>) =>
+  chapter.declaredPath || `正文/第${String(chapter.ordinal).padStart(3, '0')}章.md`;
 
 export type ResolvedTarget = {
   readonly relative: string;
@@ -151,8 +157,7 @@ export async function resolveTarget(
   const plan = await buildPlan(reader, root, platform);
   let planned = plan !== null ? nextChapter(plan) : null;
   let relative = requestedRelative;
-  if (relative === null && planned !== null)
-    relative = planned.declaredPath || `正文/第${String(planned.ordinal).padStart(3, '0')}章.md`;
+  if (relative === null && planned !== null) relative = plannedChapterPath(planned);
   if (relative === null)
     throw new AgentOrchestrationError(
       '写一章需要目标文件：请先打开空章节文件，或在连载计划中声明下一章。',
@@ -171,12 +176,13 @@ export async function resolveTarget(
 // 没有连载计划时，章纲默认字数取本书已写的章：写死的 1600–2600 不认书，一章三四千字的书按它起草，
 // 检查要么以「字数严重偏离」拦下整章，要么修复把稿子压短。不足 MIN_SAMPLE_CHARS 的占位短章不算样本。
 // 取全书最早的章、不取最近几章：稿子常写到目标上限附近，按最近几章定，目标会跟着越抬越高（擂台二只看最近 3 章，
-// 第 40 章目标涨到 9900–15000 字；按 E1 的真实比值模拟，看最近 20 章到第 40 章仍涨三成）。写满 20 章后基准不再变。
-const LENGTH_SAMPLES = 20;
+// 第 40 章目标涨到 9900–15000 字；按 E1 的真实比值模拟，看最近 20 章到第 40 章仍涨三成）。
+// 只取最早 3 章、写满 3 章后基准不再变：原来取最早 20 章，10-31 实验书前 20 章照样一路抬（2600 → 6700）。
+const LENGTH_SAMPLES = 3;
 const LENGTH_SCAN = 40;
 const MIN_SAMPLE_CHARS = 500;
 
-/** 阅读序上目标章之前、全书最早至多 20 章的字数（早的在前）；读不到、二进制、超预算或太短的跳过。 */
+/** 阅读序上目标章之前、全书最早至多 3 章的字数（早的在前）；读不到、二进制、超预算或太短的跳过。 */
 export async function earliestChapterChars(
   reader: ProjectReader,
   root: string,
@@ -209,7 +215,7 @@ export async function earliestChapterChars(
       if (error instanceof ProjectReadError || error instanceof FsToolError) continue;
       throw error;
     }
-    const count = chapterChars(new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes));
+    const count = countProseChars(decodeUtf8(bytes));
     if (count >= MIN_SAMPLE_CHARS) {
       counts.push(count);
       if (counts.length === LENGTH_SAMPLES) break;
@@ -218,7 +224,7 @@ export async function earliestChapterChars(
   return counts;
 }
 
-/** 全书最早至多 20 章的字数中位数下浮两成、上浮两成，分别向下、向上取整到百位；不足两章不下结论。 */
+/** 全书最早至多 3 章的字数中位数下浮两成、上浮两成，分别向下、向上取整到百位；不足两章不下结论。 */
 export function bookChapterRange(counts: readonly number[]): readonly [number, number] | null {
   if (counts.length < 2) return null;
   const middle = [...counts].sort((a, b) => a - b)[Math.floor((counts.length - 1) / 2)];
@@ -334,18 +340,47 @@ export function briefConversation(
     if (lines.length >= CONVERSATION_MAX_MESSAGES) break;
     const { role } = rows[index];
     const text = pythonStrip(rows[index].content);
-    if (role === 'assistant' && text.startsWith(BRIEF_READY_PREFIX)) break;
+    if (role === 'assistant' && isBriefReady(text)) break;
     if (!text || (role !== 'user' && role !== 'assistant')) continue;
     if (role === 'user' && text.startsWith(REPAIR_INSTRUCTION_PREFIX)) continue;
     if (role === 'assistant' && REVISION_SUMMARY.test(text)) continue;
     const cap = role === 'user' ? AUTHOR_LINE_MAX_CHARS : AI_LINE_MAX_CHARS;
-    const body = points(text).length > cap ? `${points(text).slice(0, cap).join('')}……` : text;
+    const body =
+      codePoints(text).length > cap ? `${codePoints(text).slice(0, cap).join('')}……` : text;
     const line = `${role === 'user' ? '作者' : 'AI'}：${body}`;
-    if (used + points(line).length > CONVERSATION_MAX_CHARS) break;
-    used += points(line).length;
+    if (used + codePoints(line).length > CONVERSATION_MAX_CHARS) break;
+    used += codePoints(line).length;
     lines.unshift(line);
   }
   return lines.length ? lines.join('\n') : null;
+}
+
+/**
+ * 本章细纲整份给章纲：只靠摘录时章纲只看得到开头 1200 字，细纲后半的写法要求（谁的视角、哪场重、
+ * 哪里不解释、收在哪）进不了章纲，起草照章纲走就全丢了（11-01 择天记对照 F 组：2381 字的细纲只送进 1169 字）。
+ */
+function briefOutlineBlock(outline: ChapterOutline | null | undefined): string {
+  if (!outline) return '';
+  return (
+    `本章细纲（${chapterOutlineSource(outline)}，作者为这一章写的安排）：` +
+    '其中的视角与开场、各场轻重与推进、人物怎么写、叙述方式、不写什么、收在哪，' +
+    '都要落进 pov、required_beats、forbidden_items 或 continuity_constraints，不能只留情节步骤；' +
+    `和种子里的 goal 冲突时以 goal 为准。\n<<<OUTLINE\n${outline.text}\nOUTLINE>>>\n`
+  );
+}
+
+/**
+ * 全书总纲里和本章相关的部分（按章号挑过，见 collectBookOutline）。章纲以前只看得到对话带的摘录：
+ * 作者不固定总纲就一个字没有，固定了也只有开头 1200 字，章纲排不出本章在全书里该走到哪一步，只能顺着上一章往下写。
+ */
+function bookOutlineBlock(bookOutline: string | null | undefined): string {
+  if (!bookOutline) return '';
+  return (
+    '全书总纲里与本章相关的部分（大纲目录里的总纲类资料，按本章章号挑过）：' +
+    '本章在全书里推进到哪一步、对应哪个节点，以这里为准落进 required_beats 或 continuity_constraints；' +
+    '和本章细纲冲突时以细纲为准，和种子里的 goal 冲突时以 goal 为准。\n' +
+    `<<<BOOK_OUTLINE\n${bookOutline}\nBOOK_OUTLINE>>>\n`
+  );
 }
 
 export function briefPrompt(
@@ -354,6 +389,8 @@ export function briefPrompt(
   written?: BriefWritten | null,
   conversation?: string | null,
   skillIndex?: string | null,
+  outline?: ChapterOutline | null,
+  bookOutline?: string | null,
 ): string {
   const compare = hasWritten(written);
   const previous =
@@ -375,6 +412,8 @@ export function briefPrompt(
       : '') +
     (compare ? ADJUSTMENT_INSTRUCTION : '') +
     `后端确定种子：${dumpJson(seed, { ensureAscii: false })}\n` +
+    bookOutlineBlock(bookOutline) +
+    briefOutlineBlock(outline) +
     previous +
     facts +
     (conversation
@@ -439,25 +478,22 @@ function deathAdjustments(planText: string, written: BriefWritten, existing: Obj
   return added;
 }
 
-const STRUCTURED_FENCE = /^```(?:json)?\s*([\s\S]*?)\s*```$/i;
-
 function jsonObject(raw: unknown): Obj {
   if (isJsonObject(raw as never)) return { ...(raw as Obj) };
   if (typeof raw !== 'string') throw new AgentOrchestrationError('模型未返回可解析的结构化结果。');
-  let text = pythonStrip(raw);
-  const fence = STRUCTURED_FENCE.exec(text);
-  if (fence) text = fence[1];
-  let parsed: unknown;
+  let parsed: JsonValue;
   try {
-    parsed = parseJson(text, 'chapter brief');
+    parsed = parseModelJson(raw, {
+      source: 'chapter brief',
+      fence: 'block',
+      // 模型把带直引号的计划原文、对白原样抄进字符串时，先用程序转义再解析，不让整份章纲重来。
+      locate: (text) => leadingBriefObject(text) ?? repairedBriefObject(text),
+    });
   } catch (error) {
     if (!(error instanceof InputDomainError)) throw error;
-    parsed = leadingBriefObject(text);
-    // 模型把带直引号的计划原文、对白原样抄进字符串时，先用程序转义再解析，不让整份章纲重来。
-    if (parsed === null) parsed = repairedBriefObject(text);
-    if (parsed === null) throw new AgentOrchestrationError('模型返回的结构化结果不是有效 JSON。');
+    throw new AgentOrchestrationError('模型返回的结构化结果不是有效 JSON。');
   }
-  if (!isJsonObject(parsed as never))
+  if (!isJsonObject(parsed))
     throw new AgentOrchestrationError('模型返回的结构化结果必须是 JSON 对象。');
   return parsed as Obj;
 }
@@ -486,7 +522,7 @@ function leadingBracketEnd(text: string, open: '{' | '[', close: '}' | ']'): num
  * 它就另起一行写在对象外面；还常补一段说明。只认开头那个完整对象：紧跟的 fact_adjustments
  * 数组并回对象（写坏或与对象里的同名字段重复就不认），再往后的说明文字不要。
  */
-function leadingBriefObject(text: string): Obj | null {
+function leadingBriefObject(text: string): JsonObject | null {
   const end = leadingBracketEnd(text, '{', '}');
   if (end === null) return null;
   try {
@@ -508,7 +544,7 @@ function leadingBriefObject(text: string): Obj | null {
 }
 
 /** 直引号转义后再解析一次（整份或开头的对象）；仍不成就放弃，交给调用方报错。 */
-function repairedBriefObject(text: string): Obj | null {
+function repairedBriefObject(text: string): JsonObject | null {
   const repaired = escapeStrayQuotes(text);
   if (repaired === text) return null;
   try {
@@ -528,7 +564,8 @@ export function parseBrief(
     newHex: () => string;
     userMessage?: string;
     written?: BriefWritten | null;
-    skills?: readonly WritingSkill[];
+    /** 章纲目录里列的写法（作品的和启用插件的合在一起），模型只能从这里挑。 */
+    skills?: readonly AvailableWritingStyle[];
   },
 ): Obj {
   const { seed, written } = options;
@@ -572,10 +609,10 @@ const sameAdjustment = (a: Obj, b: Obj) =>
 /** 作者确认的 brief：必须就是待确认的那一版，可编辑字段逐个重新收口，修订号加一。 */
 export function confirmBrief(candidate: unknown, pending: Obj): Obj {
   if (!isJsonObject(candidate as never))
-    throw new AgentOrchestrationError('确认写章前需要提交结构化 Chapter Brief。');
+    throw new AgentOrchestrationError('确认写章前需要提交结构化章纲。');
   const edited = candidate as Obj;
   if (edited.brief_id !== pending.brief_id || edited.revision !== pending.revision)
-    throw new AgentOrchestrationError('Chapter Brief 已过期，请重新生成后再确认。');
+    throw new AgentOrchestrationError('章纲已过期，请重新生成后再确认。');
   const confirmed: Obj = { ...pending };
   for (const [key, limit] of [
     ['chapter_title', 100],
@@ -589,7 +626,7 @@ export function confirmBrief(candidate: unknown, pending: Obj): Obj {
   const minimum = positiveInt(edited.target_chars_min);
   const maximum = positiveInt(edited.target_chars_max);
   if (minimum === null || maximum === null || minimum > maximum)
-    throw new AgentOrchestrationError('Chapter Brief 字数范围无效。');
+    throw new AgentOrchestrationError('章纲字数范围无效。');
   confirmed.target_chars_min = minimum;
   confirmed.target_chars_max = maximum;
   // 作者只能去掉调整（改回原计划），不能借确认塞进新的；没回传这一项就保留原样。
@@ -634,6 +671,19 @@ export function draftInstruction(brief: Obj): string {
           .join('\n'),
     );
   return lines.join('\n');
+}
+
+/**
+ * 本章细纲随写作指令整份交给起草：放在立项资料里只算背景，系统提示又说摘录里的命令不算作者授权，
+ * 起草只照末尾的章纲走（11-01 择天记对照 F 组）。
+ */
+export function draftOutlineBlock(outline: ChapterOutline | null): string {
+  if (!outline) return '';
+  return (
+    `\n本章细纲（${chapterOutlineSource(outline)}，作者为这一章写的安排，上面的章纲由它整理而来。` +
+    '视角与开场、各场轻重、人物怎么写、叙述方式、不写什么、收在哪，照细纲写；和上面的章节目标冲突时以章节目标为准）：' +
+    `\n<<<OUTLINE\n${outline.text}\nOUTLINE>>>`
+  );
 }
 
 /**

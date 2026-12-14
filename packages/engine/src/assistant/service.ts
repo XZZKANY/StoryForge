@@ -2,10 +2,11 @@ import { ProjectReadError, type ProjectReader } from '../readPort';
 import { AuthorEditPolicyError } from '../kernel/authorEditPolicy';
 import { buildGenerationSystemPrompt, editPolicyFromGenerationPrompt } from '../kernel/authorVoice';
 import { buildSceneConstraintBlock } from '../kernel/canonContext';
+import { chapterFileOrdinal } from '../kernel/chapterOutline';
 import { FsToolError } from '../kernel/fsTools';
 import type { GenerationDeliveryCapture } from '../kernel/generationDelivery';
 import { GenerationSourceBudgetError, GenerationSourceCapture } from '../kernel/generationSources';
-import { InputDomainError } from '../kernel/json';
+import { InputDomainError, type Obj } from '../kernel/json';
 import {
   PREVIOUS_FULL_MAX_CHARS,
   previousChapterPassage,
@@ -14,7 +15,7 @@ import {
 import { fullwidthCjkPunctuation } from '../kernel/punctuation';
 import { collectSettingSources } from '../kernel/settingSources';
 import { ProjectTreeError } from '../kernel/projectTree';
-import { pythonStrip } from '../kernel/pythonText';
+import { cpLen, cpSlice, pythonStrip } from '../kernel/pythonText';
 import type { PlainJson, SecretContext } from '../kernel/redaction';
 import {
   admitWritingRequest,
@@ -46,7 +47,6 @@ import {
 } from './prompts';
 import { REVISION_SYSTEM_PROMPT, reviseText, RevisionQualityRejected } from './revision';
 
-type Obj = { [key: string]: unknown };
 type Platform = 'windows' | 'posix';
 
 // ---- 错误：状态码与文本照 Python 的 DomainError 子类 ----
@@ -169,6 +169,8 @@ export type AssistantDeps = {
   /** 每次请求解析一次配置源；配置文件坏了在这里抛 503。 */
   llm: () => Promise<AssistantLlm>;
   platform: Platform;
+  /** 本机插件库根目录；缺省或 null 是没有插件（产字不带插件指令）。 */
+  pluginLibraryRoot?: string | null;
 };
 
 // ---- 公共步骤 ----
@@ -181,8 +183,6 @@ async function configuredLlm(deps: AssistantDeps): Promise<AssistantLlm> {
 }
 
 const modelOf = (llm: AssistantLlm) => envValue(llm.source, 'STORYFORGE_LLM_MODEL');
-const cpLen = (text: string) => Array.from(text).length;
-const cpSlice = (text: string, end: number) => Array.from(text).slice(0, end).join('');
 
 /** 会话归属必须与当前项目一致；无项目的会话保持无项目。 */
 export function assertSessionProjectMatches(
@@ -193,9 +193,9 @@ export function assertSessionProjectMatches(
   const owned = session.project_path;
   if (!owned && !projectRoot) return; // 无项目的会话保持无项目。
   if (!owned || !projectRoot)
-    throw new AssistantSessionConflictError('Assistant 会话归属未绑定当前项目，请新建项目会话。');
+    throw new AssistantSessionConflictError('AI 会话归属未绑定当前作品，请新建这部作品的会话。');
   if (!sameProjectRoot(owned, projectRoot, platform))
-    throw new AssistantSessionConflictError('Assistant 会话归属冲突，请使用当前项目的会话。');
+    throw new AssistantSessionConflictError('AI 会话归属冲突，请使用当前作品的会话。');
 }
 
 async function existingOrNewSession(
@@ -363,6 +363,8 @@ export async function reviseFileContent(
     preparedContext?: PreparedWritingContext | null;
     /** 整章修订带上台账里的已写事实；Ctrl+K 这类局部改不带。 */
     writtenFacts?: boolean;
+    /** 发起这次调用的写章 run；对话历史据此把这条记录收进那一章的摘要。 */
+    relatedRunId?: number | null;
   } = {},
 ): Promise<ReviseResponse> {
   const llm = await configuredLlm(deps);
@@ -400,6 +402,7 @@ export async function reviseFileContent(
   const toolCall = await deps.store.createToolCall(session.id, {
     tool_name: 'assistant.revise',
     status: 'running',
+    ...relatedRun(options.relatedRunId),
     input_summary: {
       file_path: payload.file_path,
       instruction: cpSlice(payload.instruction, 500),
@@ -415,7 +418,12 @@ export async function reviseFileContent(
       deps.reader,
       REVISION_SYSTEM_PROMPT,
       projectRoot,
-      { platform: deps.platform, capture: sources },
+      {
+        platform: deps.platform,
+        capture: sources,
+        pluginLibraryRoot: deps.pluginLibraryRoot ?? null,
+        secrets: llm.secrets,
+      },
     );
     revision = await reviseText(
       {
@@ -620,7 +628,12 @@ export async function streamContinueProse(
     deps.reader,
     CONTINUE_SYSTEM_PROMPT,
     projectRoot,
-    { platform: deps.platform, capture: sources },
+    {
+      platform: deps.platform,
+      capture: sources,
+      pluginLibraryRoot: deps.pluginLibraryRoot ?? null,
+      secrets: llm.secrets,
+    },
   );
   const userPrompt = buildContinuePrompt({
     tail,
@@ -790,7 +803,12 @@ export async function draftContinuation(
       deps.reader,
       CONTINUE_SYSTEM_PROMPT,
       projectRoot,
-      { platform: deps.platform, capture: sources },
+      {
+        platform: deps.platform,
+        capture: sources,
+        pluginLibraryRoot: deps.pluginLibraryRoot ?? null,
+        secrets: llm.secrets,
+      },
     );
     const userPrompt = buildContinuePrompt({
       tail,
@@ -866,7 +884,7 @@ export type DraftResponse = {
 export async function draftFileContent(
   deps: AssistantDeps,
   request: DraftRequest,
-  options: { preparedContext?: PreparedWritingContext | null } = {},
+  options: { preparedContext?: PreparedWritingContext | null; relatedRunId?: number | null } = {},
 ): Promise<DraftResponse> {
   const llm = await configuredLlm(deps);
   const sources = await GenerationSourceCapture.create({
@@ -901,6 +919,7 @@ export async function draftFileContent(
       : await collectSettingSources(deps.reader, projectRoot, {
           secrets: llm.secrets,
           capture: sources,
+          ordinal: chapterFileOrdinal(payload.file_path),
         });
   const session = await existingOrNewSession(deps, {
     sessionId: payload.assistant_session_id,
@@ -913,6 +932,7 @@ export async function draftFileContent(
   const toolCall = await deps.store.createToolCall(session.id, {
     tool_name: 'assistant.draft',
     status: 'running',
+    ...relatedRun(options.relatedRunId),
     input_summary: {
       file_path: payload.file_path,
       instruction: cpSlice(payload.instruction, 500),
@@ -927,7 +947,12 @@ export async function draftFileContent(
       deps.reader,
       DRAFT_SYSTEM_PROMPT,
       projectRoot,
-      { platform: deps.platform, capture: sources },
+      {
+        platform: deps.platform,
+        capture: sources,
+        pluginLibraryRoot: deps.pluginLibraryRoot ?? null,
+        secrets: llm.secrets,
+      },
     );
     const userPrompt = buildDraftPrompt(payload, constraints, previousChapter, {
       settings,
@@ -959,16 +984,26 @@ export async function draftFileContent(
   };
 }
 
+/** 写章 run 发起的模型调用记录挂到 run 上；没给 run 时一个字段都不加，记录与以前一样。 */
+const relatedRun = (runId: number | null | undefined) =>
+  runId ? { related_type: 'agent_run', related_id: runId } : {};
+
 // ---- 项目对话的一次真实回复（agent 循环用，P3 接线） ----
 
 export async function chatReply(
   deps: AssistantDeps,
-  options: { userMessage: string; contextBlock: string; assistantSessionId: number },
+  options: {
+    userMessage: string;
+    contextBlock: string;
+    assistantSessionId: number;
+    relatedRunId?: number | null;
+  },
 ): Promise<{ reply: string; model: string; completion_tokens: unknown; latency_ms: number }> {
   const llm = await configuredLlm(deps);
   const toolCall = await deps.store.createToolCall(options.assistantSessionId, {
     tool_name: 'assistant.chat',
     status: 'running',
+    ...relatedRun(options.relatedRunId),
     input_summary: {
       message: cpSlice(options.userMessage, 500),
       context_chars: cpLen(options.contextBlock),

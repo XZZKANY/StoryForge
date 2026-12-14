@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
+import { useAsyncEffect } from '../../lib/async-guards';
 import { saveActiveEditorForClose } from '../../lib/assistant-events';
-import { useHostCloseGuard } from '../../lib/host-close';
+import { useHostCloseGuard } from '../../lib/host/host-close';
 import { projectBasename } from '../../lib/project-context';
 import { listPendingNewFileTargets } from '../../lib/suggestion-recovery';
 import { emitToast } from '../../lib/toast';
@@ -210,26 +211,25 @@ export function useEditorWorkspaceTabs({
   useLayoutEffect(() => {
     openFileRef.current = (path) => void openFile(path, '查看待确认新稿');
   });
-  useEffect(() => {
-    if (!activeProject || restoringProject) return;
-    let live = true;
-    void listPendingNewFileTargets(activeProject)
-      .then((targets) => {
-        if (!live || targets.length === 0) return;
-        setOpenFiles((current) => targets.reduce(openEditorFile, current));
-        const name = projectBasename(targets[0]);
-        emitToast(
-          targets.length === 1
-            ? `「${name}」还有一份待确认的新稿，已放回页签`
-            : `${targets.length} 个新文件还有待确认的新稿，已放回页签`,
-          { action: { label: '查看', run: () => openFileRef.current(targets[0]) } },
-        );
-      })
-      .catch(() => undefined);
-    return () => {
-      live = false;
-    };
-  }, [activeProject, restoringProject]);
+  useAsyncEffect(
+    (isCurrent) => {
+      if (!activeProject || restoringProject) return;
+      void listPendingNewFileTargets(activeProject)
+        .then((targets) => {
+          if (!isCurrent() || targets.length === 0) return;
+          setOpenFiles((current) => targets.reduce(openEditorFile, current));
+          const name = projectBasename(targets[0]);
+          emitToast(
+            targets.length === 1
+              ? `「${name}」还有一份待确认的新稿，已放回页签`
+              : `${targets.length} 个新文件还有待确认的新稿，已放回页签`,
+            { action: { label: '查看', run: () => openFileRef.current(targets[0]) } },
+          );
+        })
+        .catch(() => undefined);
+    },
+    [activeProject, restoringProject],
+  );
 
   const resetEditorFiles = useCallback(() => {
     setOpenFiles([]);
@@ -241,7 +241,7 @@ export function useEditorWorkspaceTabs({
   const selectProjectSafely = useCallback(
     async (path: string) => {
       const operation = beginCloseOperation();
-      if (!(await confirmDiscardFiles(openFiles, '切换项目', operation)) || !operation.current())
+      if (!(await confirmDiscardFiles(openFiles, '切换作品', operation)) || !operation.current())
         return false;
       resetEditorFiles();
       selectProject(path);
@@ -255,7 +255,7 @@ export function useEditorWorkspaceTabs({
       if (path === activeProject) {
         const operation = beginCloseOperation();
         if (
-          !(await confirmDiscardFiles(openFiles, '移除当前项目', operation)) ||
+          !(await confirmDiscardFiles(openFiles, '移除当前作品', operation)) ||
           !operation.current()
         )
           return;

@@ -1,10 +1,14 @@
 import type { AssistantStore } from '../assistant/service';
 import type { SecretContext } from '../kernel/redaction';
 import type { ProjectReader } from '../readPort';
-import { pythonTruthy, type JsonValue } from '../kernel/json';
+import { isObj, pythonTruthy, type JsonValue, type Obj } from '../kernel/json';
 import { revisionReferencesReview } from '../kernel/reviseScope';
 import type { RunRecord, RunStore } from '../store/runs';
-import { isChapterResume, resumeChapterWriting, startChapterBrief } from './chapterWritingPipeline';
+import {
+  isChapterResume,
+  resumeChapterWriting,
+  startChapterWriting,
+} from './chapterWritingPipeline';
 import type { ConversationSources } from './conversationHistory';
 import { currentConversationReview } from './reviewSources';
 import { planStep, runtimeInterruptedResponse, type AgentRunEventSink } from './runEvents';
@@ -20,9 +24,6 @@ import {
   type AgentToolTrace,
 } from './traces';
 
-type Obj = { [key: string]: unknown };
-const isObj = (value: unknown): value is Obj =>
-  typeof value === 'object' && value !== null && !Array.isArray(value);
 const truthy = (value: unknown) => pythonTruthy(value as JsonValue);
 
 type ArtifactRow = { readonly id: number; readonly kind: string; readonly payload: Obj };
@@ -36,6 +37,8 @@ export interface FixedPipelineHost {
   readonly reader: ProjectReader;
   readonly platform: 'windows' | 'posix';
   readonly secrets: SecretContext;
+  /** 本机插件库根目录；缺省或 null 是没有插件。 */
+  readonly pluginLibraryRoot?: string | null;
   /** 补丁 id（Python 的 uuid4().hex）。 */
   newHex(): string;
   /** 先过中断边界与权限门，再在工具自己的模型操作范围里跑处理器。 */
@@ -51,6 +54,8 @@ export interface FixedPipelineHost {
     currentReviewReport?: Obj | null,
   ): Promise<ToolExecutionContext>;
   runtimeInterruption(run: RunRecord, boundary: string): Obj | null;
+  /** 本次调用的截止时间从现在起重新计满一份（暂停 / 停止事实不受影响）。 */
+  renewRunDeadline(): void;
   /** 送达前的中断检查（runtime_delivery.check_result_delivery）：被打断时返回改写后的结果。 */
   checkResultDelivery(result: Obj, boundary: string, eventsRecorded: boolean): Obj | null;
   baseResponse(fields: {
@@ -115,7 +120,7 @@ const roles = (args: Obj) => ({ roleHints: roleHints(args), roleMentions: roleMe
 // ---- 审稿（file_review_pipeline） ----
 
 const REVIEW_STEPS = {
-  context: '读取当前章与项目上下文。',
+  context: '读取当前章与作品上下文。',
   review: '剧情、人物、文风和连续性子代理完成同步审稿。',
   merge: '合并多视角意见为结构化审稿报告。',
 };
@@ -369,7 +374,7 @@ async function runFileReview(host: FixedPipelineHost, request: FixedPipelineRequ
       planStep('subagents.review', REVIEW_STEPS.review, 'pending'),
       planStep('synthesizer.merge', REVIEW_STEPS.merge, 'pending'),
     ],
-    agentResult: { summary: '正在读取当前章与项目上下文。', requires_user_confirmation: false },
+    agentResult: { summary: '正在读取当前章与作品上下文。', requires_user_confirmation: false },
     toolTrace: [],
   });
   run = await host.sink.recordPlan(run, started);
@@ -505,7 +510,7 @@ async function runFileRevise(host: FixedPipelineHost, request: FixedPipelineRequ
         'completed',
       ),
       planStep('judge.run', '对待确认修订执行轻量自检。', 'completed'),
-      planStep('permission.confirm', '文件写回前等待作者确认。', 'needs_approval'),
+      planStep('permission.confirm', '写进文件前等待作者确认。', 'needs_approval'),
     ],
     agentResult,
     toolTrace: traces,
@@ -562,7 +567,7 @@ async function runChapterPolish(
       ? truthy(proposedPatch.requires_confirmation)
       : true);
   const plan = [
-    planStep('context.load', '读取当前章与可信项目上下文。', 'completed'),
+    planStep('context.load', '读取当前章与可信作品上下文。', 'completed'),
     planStep('chapter.polish', '比较在线与本地候选并执行相对原文质量门禁。', 'completed'),
   ];
   if (proposedPatch !== null)
@@ -570,8 +575,8 @@ async function runChapterPolish(
       planStep(
         'permission.confirm',
         requiresConfirmation
-          ? '文件写回前等待作者确认。'
-          : '按项目权限交给 Desktop guarded writeback。',
+          ? '写进文件前等待作者确认。'
+          : '按作品权限交给 Desktop guarded writeback。',
         requiresConfirmation ? 'needs_approval' : 'completed',
       ),
     );
@@ -595,11 +600,11 @@ async function runChapterPolish(
   });
 }
 
-/** 写章：有待确认的 brief 就从确认后接着写，否则先整理 brief（chapter_writing_pipeline）。 */
+/** 写章：续跑时从起草前记下的断点接着写，否则从拟章纲一路写到补丁（chapter_writing_pipeline）。 */
 async function runChapterWriting(host: FixedPipelineHost, request: FixedPipelineRequest) {
   const pending = await latestRuntimePendingCall(host.store, request.run);
   if (isChapterResume(request.run, pending)) return resumeChapterWriting(host, request, pending);
-  return startChapterBrief(host, request);
+  return startChapterWriting(host, request);
 }
 
 /** 显式 intent 的固定管线分派（intent_fixed_pipeline_adapter）。 */

@@ -1,5 +1,14 @@
 import { GenerationDeliveryCapture } from '../kernel/generationDelivery';
-import { dumpJson, isJsonObject, JsonFloat, parseJson, type JsonObject } from '../kernel/json';
+import {
+  dumpJson,
+  isJsonObject,
+  isObj,
+  JsonFloat,
+  parseJson,
+  type JsonObject,
+  type Obj,
+} from '../kernel/json';
+import { cpSlice } from '../kernel/pythonText';
 import type { PlainJson } from '../kernel/redaction';
 import {
   ProviderError,
@@ -10,7 +19,7 @@ import {
   type StreamEvent,
 } from '../llm/contracts';
 import { RunInterrupted } from '../llm/control';
-import { LlmError } from '../llm/payload';
+import { LlmError, LlmStreamBreak } from '../llm/payload';
 import { costBreakdown } from '../llm/usage';
 import type { StoryForgeCheckpointStore } from './chatLoopCheckpoints';
 import { StoryForgeRuntimeContext } from './chatLoopContext';
@@ -44,11 +53,6 @@ import { sanitizeLoopToolArguments } from './tools/runtimeArguments';
 import type { AgentToolTrace } from './traces';
 import type { TokenUsage } from '../llm/contracts';
 
-type Obj = { [key: string]: unknown };
-const isObj = (value: unknown): value is Obj =>
-  typeof value === 'object' && value !== null && !Array.isArray(value);
-const cpSlice = (text: string, end: number) => Array.from(text).slice(0, end).join('');
-
 const PATCH_TOOL_NAMES: ReadonlySet<string> = new Set(
   loopPatchToolSpecs().map((spec) => spec.name),
 );
@@ -56,7 +60,7 @@ const LLM_TO_REGISTRY = new Map(
   listLoopToolSpecs().map((spec) => [llmToolName(spec.name), spec.name]),
 );
 const SINGLE_PATCH_ERROR =
-  '一次对话最多生成一个待确认补丁：请先等作者处理当前补丁，再发起新的修订或起草。';
+  '这一轮已经生成过一个待确认修订，一轮只出一个：先停下，跟作者说清已经出了哪份修订；作者下一句话时可以再发起新的修订或起草。';
 /** SDK 在处理器之前就挡下的失败：处理器从没跑，证据与轨迹由这里补记。 */
 const PRE_HANDLER_FAILURE_CODES = new Set([
   'invalid_arguments',
@@ -76,7 +80,10 @@ export interface LoopProvider {
   readonly streaming: boolean;
 }
 
-/** 流开始吐字后才断开：建连阶段的失败传输层已经重试过，配置 / 鉴权类错误重发也没用。 */
+/**
+ * 流开始吐字后才断开，或已连上、还没吐出事件就读断（LlmStreamBreak，传输层不重试读流阶段）；
+ * 建连阶段的失败传输层已经重试过，配置 / 鉴权类错误重发也没用。
+ */
 export const STREAM_RETRY_LIMIT = 2;
 const STREAM_RETRY_DELAY_SECONDS = 1;
 const isStreamBreak = (error: unknown) =>
@@ -115,7 +122,8 @@ export class StoryForgeProviderAdapter implements RuntimeProvider {
         break;
       } catch (error) {
         // 吐到一半断了整轮重发：作者端按 retry_attempt 丢掉半截正文；重发仍各自留请求证据。
-        if (!progress.received || retryAttempt >= STREAM_RETRY_LIMIT || !isStreamBreak(error)) {
+        const broke = progress.received || error instanceof LlmStreamBreak;
+        if (!broke || retryAttempt >= STREAM_RETRY_LIMIT || !isStreamBreak(error)) {
           if (error instanceof ProviderError) context.providerError = error;
           throw error;
         }

@@ -1,4 +1,4 @@
-import { TauriFileSystem } from '../src/lib/tauri-fs';
+import { TauriFileSystem } from '../src/lib/host/tauri-fs';
 
 import { REQUEST_EDITOR_COMMAND_EVENT } from '../src/lib/assistant-events';
 /**
@@ -10,7 +10,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { editor as monacoEditor, __getLastEditor, __resetMonacoStub } from 'monaco-editor';
-import { Editor } from '../src/components/Editor';
+import { Editor } from '../src/components/editor/Editor';
 
 const effects = vi.hoisted(() => ({
   snapshot: vi.fn(async () => ({ timestamp: 1, created: false })),
@@ -368,9 +368,11 @@ it('completed delete from the old project cannot close a tab in the new project'
 it('target version is rechecked after the asynchronous existence query', async () => {
   const gate = await beginDeleting();
   const exists = defer<boolean>();
-  vi.spyOn(TauriFileSystem, 'pathExists').mockReturnValueOnce(exists.promise);
+  vi.spyOn(TauriFileSystem, 'projectPathExists').mockReturnValueOnce(exists.promise);
   await act(async () => gate.resolve());
-  await observe(() => expect(TauriFileSystem.pathExists).toHaveBeenCalledWith(FILE));
+  await observe(() =>
+    expect(TauriFileSystem.projectPathExists).toHaveBeenCalledWith(PROJECT, FILE),
+  );
   await act(async () => __getLastEditor()!.getModel()!.setValue('A核对期间新输入'));
   await act(async () => exists.resolve(false));
   await observe(() => expect(host.textContent).not.toContain('恢复中'));

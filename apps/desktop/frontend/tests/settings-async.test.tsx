@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { act, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, test, vi } from 'vitest';
-import { SettingsView } from '../src/components/SettingsView';
+import { SettingsView } from '../src/components/settings/SettingsView';
 import { DEFAULT_APP_SETTINGS, type AppSettings } from '../src/lib/user-settings';
 import {
   activateLlmProfile,
@@ -16,11 +16,11 @@ import {
   type LlmProfile,
   type LlmProfiles,
   type SavedLlmProfile,
-} from '../src/lib/desktop-llm-config';
+} from '../src/lib/host/desktop-llm-config';
 import { probeProviderHealth } from '../src/lib/api-client';
 
-vi.mock('../src/lib/desktop-llm-config', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../src/lib/desktop-llm-config')>();
+vi.mock('../src/lib/host/desktop-llm-config', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/lib/host/desktop-llm-config')>();
   return {
     LlmProbeError: actual.LlmProbeError,
     listLlmProfiles: vi.fn(),
@@ -32,7 +32,7 @@ vi.mock('../src/lib/desktop-llm-config', async (importOriginal) => {
   };
 });
 vi.mock('../src/lib/api-client', () => ({ probeProviderHealth: vi.fn() }));
-vi.mock('../src/lib/update-check', () => ({
+vi.mock('../src/lib/host/update-check', () => ({
   currentAppVersion: async () => null,
   checkForUpdate: vi.fn(),
 }));
@@ -459,6 +459,24 @@ test('移除 Key 走确认，只清这一套', async () => {
   });
   assert.match(status(view.container, 'p2'), /还没存 Key/);
   assert.doesNotMatch(status(view.container, 'p1'), /还没存 Key/);
+});
+
+test('卡片菜单：删除与移除 Key 撤销不了，标危险色；编辑不标', async () => {
+  const view = await mount();
+  await click(required(card(view.container, 'p2'), '[data-testid="model-profile-menu"]'));
+  const items = Array.from(
+    document.querySelectorAll<HTMLButtonElement>(
+      '[data-testid="model-profile-menu-list"] [role="menuitem"]',
+    ),
+  );
+  assert.deepEqual(
+    items.map((item) => [item.textContent, item.className.includes('text-error')]),
+    [
+      ['编辑', false],
+      ['移除 Key', true],
+      ['删除', true],
+    ],
+  );
 });
 
 test('整章润色默认跟随当前模型，可指定某一套再改回跟随', async () => {

@@ -1,7 +1,7 @@
 /** StoryForge desktop shell wiring. */
 import { useCallback, useEffect, useRef, useState } from 'react';
 
-import type { PaletteMode } from './components/CommandPalette';
+import type { PaletteMode } from './components/command-palette/CommandPalette';
 import { AppShell } from './components/app/AppShell';
 import { BookOverview } from './components/app/BookOverview';
 import { useMainSurface } from './components/app/useMainSurface';
@@ -20,6 +20,7 @@ import { useProjectSearch } from './components/app/useProjectSearch';
 import { useProjectWorkspace } from './components/app/useProjectWorkspace';
 import { useSessionRestore } from './components/app/useSessionRestore';
 import { useTauriMenuBridge } from './components/app/useTauriMenuBridge';
+import { useWriteBatchTabs } from './components/app/useWriteBatchTabs';
 import { useShellState, type SidePanelView } from './components/shell/useShellState';
 import {
   emitChapterWriteRequest,
@@ -28,9 +29,10 @@ import {
   nextChapterWriteRequest,
 } from './lib/assistant-events';
 import { emitToast } from './lib/toast';
-import { checkForUpdate, currentAppVersion } from './lib/update-check';
+import { useWriteBatchCardOpen } from './lib/write-batch-card';
+import { useStartupUpdateCheck } from './lib/host/app-update';
 import { isEditableTarget } from './lib/browser-guards';
-import { useAcknowledgeHostClosing, useHostCloseNotice } from './lib/host-close';
+import { useAcknowledgeHostClosing, useHostCloseNotice } from './lib/host/host-close';
 export function App() {
   useAcknowledgeHostClosing();
   useHostCloseNotice();
@@ -65,6 +67,7 @@ export function App() {
     pendingRestore: session.pendingRestore,
     onRestoreApplied: session.handleRestoreApplied,
   });
+  useWriteBatchTabs(tabs);
   const { cancelPendingNavigation } = session;
   const openLibrary = useCallback(() => {
     cancelPendingNavigation();
@@ -106,22 +109,7 @@ export function App() {
     if (issue && key && key !== restoreIssueKeyRef.current) emitToast(issue.message);
     restoreIssueKeyRef.current = key;
   }, [session.restoreIssue]);
-  useEffect(() => {
-    if (!import.meta.env.PROD) return;
-    const timer = window.setTimeout(() => {
-      void (async () => {
-        const version = await currentAppVersion();
-        if (!version) return;
-        const result = await checkForUpdate(version);
-        if (result.kind === 'update-available') {
-          emitToast(`检查到新版本 ${result.latest}（当前 ${result.current}）`, {
-            durationMs: 10000,
-          });
-        }
-      })();
-    }, 8000);
-    return () => window.clearTimeout(timer);
-  }, []);
+  useStartupUpdateCheck();
   useEffect(() => {
     const timers = new WeakMap<Element, number>();
     const onScroll = (event: Event) => {
@@ -317,6 +305,8 @@ export function App() {
       : (bookContext.snapshot?.chapters ?? []);
     emitChapterWriteRequest(nextChapterWriteRequest(chapters));
   }, [bookChapters.chapters, bookContext.snapshot, showAgent]);
+  // 批量写章确认卡开着时藏起「AI 起草下一章」，免得和这一批抢着写；卡关掉恢复。
+  const draftNext = useWriteBatchCardOpen() ? undefined : draftNextChapter;
   const activity = useOverviewActivity({
     projectPath: workspace.activeProject,
     displayedFile: tabs.displayedFile,
@@ -351,7 +341,7 @@ export function App() {
         observatory={{ ...observatory, locateObservation, locateAnchor }}
         bookContext={bookContext}
         onOpenManuscriptChapter={openManuscriptChapter}
-        onDraftNextChapter={draftNextChapter}
+        onDraftNextChapter={draftNext}
         bookProfile={bookProfile}
         onOpenOutlineHeading={openOutlineHeading}
         openSettings={openSettings}
@@ -380,7 +370,7 @@ export function App() {
               onOpenAgentRun={showAgent}
               onEditProfile={openBookProfileEditor}
               onEnterWritingDesk={desk.enterWritingDesk}
-              onDraftNextChapter={draftNextChapter}
+              onDraftNextChapter={draftNext}
               onDiscussBook={discussBook}
               promises={observatory.promises}
             />

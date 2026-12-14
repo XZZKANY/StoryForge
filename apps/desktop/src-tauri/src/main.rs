@@ -1,6 +1,7 @@
 // Prevents additional console window on Windows in release
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod app_update;
 mod close_guard;
 mod engine_db;
 mod engine_llm;
@@ -8,6 +9,7 @@ mod fs;
 mod fs_writeback_receipts;
 mod host_close;
 mod host_close_state;
+mod host_error;
 mod llm_config;
 mod llm_config_store;
 mod llm_draft_probe;
@@ -17,6 +19,7 @@ mod runtime_paths;
 mod secret_protection;
 mod shadow_git;
 mod smoke_ui;
+mod update_smoke;
 
 use anyhow::{Context, Result};
 use runtime_paths::is_smoke_mode;
@@ -1282,14 +1285,15 @@ fn main() {
     };
     builder
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(host_close_state::HostCloseState::default())
         .manage(close_guard::CloseGuard::default())
         .manage(shadow_git::ShadowGitState::default())
         .manage(engine_llm::EngineLlmState::default())
         .manage(engine_db::EngineDbState::default())
+        .manage(app_update::StagedUpdate::default())
         .invoke_handler(tauri::generate_handler![
             // 文件系统命令
-            fs::read_file,
             fs::read_project_file,
             fs::engine_reader::resolve_engine_project_path,
             fs::engine_reader::inspect_engine_project_path,
@@ -1303,11 +1307,12 @@ fn main() {
             fs_writeback_receipts::repair_writeback_canon_cache,
             managed_writeback::write_file_with_receipt,
             managed_writeback::create_writeback_audit,
-            fs::list_dir,
+            fs::list_project_dir,
             managed_writeback::delete_path,
             managed_writeback::create_dir,
             managed_writeback::rename_path,
-            fs::path_exists,
+            fs::project_path_exists,
+            fs::project_folder_exists,
             fs::reveal_in_file_manager,
             managed_writeback::copy_into_project,
             fs::read_project_file_base64,
@@ -1335,6 +1340,10 @@ fn main() {
             engine_db::engine_db_select,
             engine_db::engine_db_transaction,
             engine_db::engine_python_db_snapshot,
+            engine_db::engine_db_backup,
+            app_update::app_update_check,
+            app_update::app_update_download,
+            app_update::app_update_restart_install,
             // 作品版本影子 Git 命令（固定 DTO，不暴露任意 Git 参数）
             shadow_git::create_shadow_snapshot,
             shadow_git::retain_shadow_snapshot,
@@ -1375,6 +1384,8 @@ fn main() {
                 } else {
                     run_smoke_probe(window, app.handle().clone());
                 }
+            } else {
+                update_smoke::start_if_requested(app.handle());
             }
             Ok(())
         })

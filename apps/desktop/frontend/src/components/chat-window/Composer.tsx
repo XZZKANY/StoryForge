@@ -1,17 +1,20 @@
 import { completeSkillCommand, skillCommandQuery } from '@storyforge/project-core';
-import { IconButton } from '../ui';
+import { Button, IconButton, PlainButton } from '../ui';
 import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 'react';
+import type { ReactNode } from 'react';
 import { AGENT_ROLE_SUGGESTIONS } from '../../lib/agent-roles';
 import { COMPOSER_HINT_TAB_SUFFIX } from '../../lib/composer-hint';
 import { type AgentPermissionProfile } from '../../lib/agent-permission';
 import { basename } from '../app/helpers';
 import { ArrowUp, Plus, Square } from '../icons/shell-icons';
 import { CHAT_COLUMN } from './column';
-import { matchSkillCommands, roleMentionQuery } from './display-utils';
+import { ComposerDock } from './ComposerDock';
+import { roleMentionQuery } from './display-utils';
 import { ModelProfileSelector } from './ModelProfileSelector';
 import { PermissionProfileSelector } from './PermissionProfileSelector';
 import { ReasoningEffortSelector } from './ReasoningEffortSelector';
 import { SkillCommandMenu } from './SkillCommandMenu';
+import { slashMenu } from './slash-menu';
 import type { QueuedChatMessage } from './useChatSubmission';
 import { useConversationSkills } from './useConversationSkills';
 
@@ -37,6 +40,7 @@ export function ComposerBox({
   onRemoveQueuedMessage,
   onStop,
   hint = null,
+  dock = null,
 }: {
   inputRef?: MutableRefObject<HTMLTextAreaElement | null>;
   value: string;
@@ -61,10 +65,13 @@ export function ComposerBox({
   onStop?: () => void;
   /** 输入框空着时的「下一句」提示；Tab 填入。 */
   hint?: string | null;
+  /** 贴在输入框顶边小条里的各行（`ComposerDock`）。 */
+  dock?: ReactNode;
 }) {
   return (
     <div className="flex-shrink-0 p-3">
       <div className={CHAT_COLUMN}>
+        <ComposerDock>{dock}</ComposerDock>
         <form
           onSubmit={(event) => {
             event.preventDefault();
@@ -212,10 +219,12 @@ export function ComposerSurface({
   const [dismissedDraft, setDismissedDraft] = useState<string | null>(null);
   const skillMenuShown = skillQuery !== null && projectPath !== null && dismissedDraft !== value;
   const { view: skillsView } = useConversationSkills(skillMenuShown ? projectPath : null);
-  const skillItems =
-    skillMenuShown && skillsView.status === 'ready'
-      ? matchSkillCommands(skillsView.skills, skillQuery ?? '')
-      : [];
+  const menu = slashMenu(
+    value,
+    skillMenuShown ? skillQuery : null,
+    skillsView.status === 'ready' ? skillsView.skills : [],
+  );
+  const skillItems = menu.picks;
   const [skillCursor, setSkillCursor] = useState(0);
   const activeSkill = Math.min(skillCursor, Math.max(skillItems.length - 1, 0));
   const pickSkill = (name: string) => {
@@ -260,9 +269,10 @@ export function ComposerSurface({
                   {queued.content}
                 </span>
                 {onRemoveQueuedMessage && (
-                  <button
-                    type="button"
-                    className="-my-0.5 flex-shrink-0 rounded-sm px-1.5 py-0.5 text-3xs text-subtle transition-colors hover:bg-border hover:text-foreground"
+                  <Button
+                    size="mini"
+                    variant="ghost"
+                    className="-my-0.5"
                     aria-label={`取消待发送消息：${queued.content}`}
                     onClick={() => {
                       onRemoveQueuedMessage(queued.id);
@@ -270,7 +280,7 @@ export function ComposerSurface({
                     }}
                   >
                     取消
-                  </button>
+                  </Button>
                 )}
               </li>
             ))}
@@ -281,7 +291,7 @@ export function ComposerSurface({
         <SkillCommandMenu
           view={skillsView}
           query={skillQuery ?? ''}
-          items={skillItems}
+          menu={menu}
           activeIndex={activeSkill}
           onPick={pickSkill}
         />
@@ -292,16 +302,16 @@ export function ComposerSurface({
           data-testid="agent-role-suggestions"
         >
           {roleSuggestions.map((item) => (
-            <button
+            <Button
               key={item.mention}
-              type="button"
-              className="h-7 rounded-md border border-border-strong px-2.5 text-xs text-foreground transition-colors hover:border-accent hover:bg-accent hover:text-accent-foreground"
+              size="xs"
+              variant="secondary"
               onClick={() => insertRoleMention(item.mention)}
               data-testid="agent-role-suggestion"
               data-role-name={item.roleName}
             >
               {item.mention}
-            </button>
+            </Button>
           ))}
         </div>
       )}
@@ -320,8 +330,7 @@ export function ComposerSurface({
             >
               <span className="truncate">{basename(path)}</span>
               {onTogglePinnedContext && (
-                <button
-                  type="button"
+                <PlainButton
                   className="-m-0.5 inline-flex flex-shrink-0 p-0.5 leading-none text-subtle transition-colors hover:text-foreground"
                   title="取消固定"
                   aria-label={`取消固定参考：${path}`}
@@ -329,13 +338,12 @@ export function ComposerSurface({
                   onClick={() => onTogglePinnedContext(path)}
                 >
                   ✕
-                </button>
+                </PlainButton>
               )}
             </span>
           ))}
           {overflowPins.length > 0 && (
-            <button
-              type="button"
+            <PlainButton
               className="flex-shrink-0 h-6 rounded-md bg-elevated px-2 text-muted hover:text-foreground"
               title={overflowPins.join('、')}
               aria-label={`查看全部 ${explicitContextPaths.length} 个固定参考`}
@@ -344,7 +352,7 @@ export function ComposerSurface({
               onClick={onAddContext}
             >
               +{overflowPins.length}
-            </button>
+            </PlainButton>
           )}
         </div>
       )}
@@ -363,7 +371,7 @@ export function ComposerSurface({
         className="sf-inner-input max-h-40 min-h-[72px] w-full resize-none bg-transparent px-3 py-3 text-sm leading-6 text-foreground outline-none placeholder:text-subtle disabled:cursor-not-allowed disabled:opacity-50"
         placeholder={
           disabled
-            ? '打开项目后即可使用 StoryForge'
+            ? '打开作品后即可使用 StoryForge'
             : hint
               ? `${hint}${COMPOSER_HINT_TAB_SUFFIX}`
               : '输入想法，@ 提及角色，/ 用技能'
@@ -389,7 +397,7 @@ export function ComposerSurface({
               }
               if (event.key === 'Enter' || event.key === 'Tab') {
                 event.preventDefault();
-                pickSkill(skillItems[activeSkill].name);
+                pickSkill(skillItems[activeSkill]);
                 return;
               }
             }

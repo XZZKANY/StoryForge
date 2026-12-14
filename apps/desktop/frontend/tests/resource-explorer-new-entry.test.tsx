@@ -4,8 +4,8 @@ import React from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, test, vi } from 'vitest';
 
-import { ResourceExplorer } from '../src/components/ResourceExplorer';
-import { TauriFileSystem, type FileEntry } from '../src/lib/tauri-fs';
+import { ResourceExplorer } from '../src/components/shell/ResourceExplorer';
+import { TauriFileSystem, type FileEntry } from '../src/lib/host/tauri-fs';
 import type { FileTreeActions } from '../src/components/app/useFileTreeActions';
 
 const PROJECT = 'D:/连载/末世吞噬';
@@ -42,7 +42,7 @@ let container: HTMLDivElement;
 let root: ReturnType<typeof createRoot>;
 
 beforeEach(() => {
-  vi.spyOn(TauriFileSystem, 'listDir').mockResolvedValue(TREE);
+  vi.spyOn(TauriFileSystem, 'listProjectDir').mockResolvedValue(TREE);
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
@@ -121,6 +121,47 @@ test('每个文件夹行各自带按钮，互不串目录', async () => {
     ['newFile', `${PROJECT}/正文`],
     ['newFile', `${PROJECT}/设定`],
   ]);
+});
+
+test('反斜杠作品：文件夹行交给新建 / 右键操作的是宿主列出的那条路径，不是混合写法', async () => {
+  const book = 'D:\\连载\\末世吞噬';
+  const manuscriptDir = `${book}\\正文`;
+  vi.mocked(TauriFileSystem.listProjectDir).mockResolvedValue([
+    { name: '正文', path: manuscriptDir, isDir: true, size: 0, modified: 0 },
+    {
+      name: '第001章.md',
+      path: `${manuscriptDir}\\第001章.md`,
+      isDir: false,
+      size: 0,
+      modified: 0,
+      extension: 'md',
+    },
+  ]);
+  const { calls, actions } = stubActions();
+  const moved: string[] = [];
+  await act(async () => {
+    root.render(
+      <ResourceExplorer
+        projectPath={book}
+        currentFile={null}
+        onFileSelect={() => {}}
+        fileActions={{ ...actions, onMove: async (path) => void moved.push(path) }}
+      />,
+    );
+  });
+  const row = container.querySelector<HTMLElement>('[data-testid="tree-folder-row"]');
+  assert.equal(row?.getAttribute('data-folder-path'), manuscriptDir);
+  act(() => {
+    row!.querySelector<HTMLButtonElement>('[data-testid="tree-folder-new-file"]')!.click();
+  });
+  assert.deepEqual(calls, [['newFile', manuscriptDir]]);
+
+  openMenuOn(row!);
+  const move = Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]')).find(
+    (node) => node.textContent === '移动到…',
+  )!;
+  act(() => move.click());
+  assert.deepEqual(moved, [manuscriptDir]);
 });
 
 test('点新建按钮不会把文件夹折叠起来', async () => {

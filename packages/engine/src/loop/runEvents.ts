@@ -1,4 +1,5 @@
-import { cloneJson, type JsonValue } from '../kernel/json';
+import { cloneJson, isObj, type JsonValue, type Obj } from '../kernel/json';
+import { optionalString } from '../kernel/pythonText';
 import { normalizeAgentRoleInputs } from '../kernel/roleCatalog';
 import {
   redactSensitive,
@@ -9,6 +10,7 @@ import {
 import { agentPlanPayload } from '../kernel/skillCatalog';
 import {
   RunPublicIdConflictError,
+  type ArtifactRecord,
   type RunEventFields,
   type RunEventRecord,
   type RunRecord,
@@ -25,13 +27,11 @@ import {
   AGENT_RUN_INTERRUPTED,
   AGENT_RUN_STARTED,
   AGENT_RUNTIME_PROGRESS,
-  AgentOrchestrationError,
   budgetSummary,
   currentPlanStep,
   executionResultPayload,
   messageInputSummary,
   optionalPositiveInt,
-  optionalString,
   payloadMessageText,
   PERMISSION_REQUIRED,
   scopeSummary,
@@ -51,9 +51,6 @@ import {
   type AgentToolTrace,
 } from './traces';
 
-type Obj = { [key: string]: unknown };
-const isObj = (value: unknown): value is Obj =>
-  typeof value === 'object' && value !== null && !Array.isArray(value);
 const deepCopy = <T>(value: T): T => cloneJson(value as JsonValue) as T;
 /** 整数列：Python 的 True 是 int 1，落库后读回就是 1。 */
 const sessionColumn = (value: unknown): number | null => {
@@ -67,7 +64,7 @@ const SPECS_BY_NAME = new Map(AGENT_RUNTIME_TOOL_SPECS.map((spec) => [spec.name,
 
 export class AgentRunNotFoundError extends Error {
   readonly status = 404;
-  constructor(message = 'AgentRun 不存在。') {
+  constructor(message = '找不到这次 AI 运行。') {
     super(message);
     this.name = 'AgentRunNotFoundError';
   }
@@ -255,9 +252,9 @@ export const planStep = (step: string, detail: string, status: string) => ({
 
 export function runtimeInterruptionSummary(interruption: Obj): string {
   const { status, boundary } = interruption;
-  if (status === 'paused') return `AgentRun 已在 ${String(boundary)} 边界暂停，等待继续指令。`;
-  if (status === 'stopped') return `AgentRun 已在 ${String(boundary)} 边界停止。`;
-  return `AgentRun 已在 ${String(boundary)} 边界中断。`;
+  if (status === 'paused') return `AI 已在 ${String(boundary)} 边界暂停，等待继续指令。`;
+  if (status === 'stopped') return `AI 已在 ${String(boundary)} 边界停止。`;
+  return `AI 已在 ${String(boundary)} 边界中断。`;
 }
 
 export function runtimeInterruptedResponse(
@@ -359,7 +356,7 @@ export async function completeAgentRun(
       agentEventFields(services.secrets, updated, {
         eventType: AGENT_RUN_COMPLETED,
         actor: 'root-agent',
-        message: String(agentResult.summary || 'AgentRun 已完成。'),
+        message: String(agentResult.summary || 'AI 已完成。'),
         payload: {
           ...completedEventPayload(result, agentResult),
           permission_profile: canonicalPermissionProfile(updated.permission_profile),
@@ -614,15 +611,16 @@ export class AgentRunEventSink {
   async recordArtifact(
     run: RunRecord,
     fields: { kind: string; payload: Obj; requiresConfirmation: boolean },
-  ): Promise<void> {
+  ): Promise<ArtifactRecord> {
     await this.progress;
-    const { event } = await recordAgentArtifact(this.services, run, fields);
+    const { artifact, event } = await recordAgentArtifact(this.services, run, fields);
     await this.emit(event);
+    return artifact;
   }
 
   /** 可恢复的未决调用：私有正文进 artifact，事件里只露摘要；带上当时的权限档位。 */
-  async recordRuntimePendingCall(run: RunRecord, payload: Obj): Promise<void> {
-    await this.recordArtifact(run, {
+  async recordRuntimePendingCall(run: RunRecord, payload: Obj): Promise<ArtifactRecord> {
+    return this.recordArtifact(run, {
       kind: RUNTIME_PENDING_CALL_ARTIFACT_KIND,
       payload: {
         ...payload,
@@ -735,5 +733,3 @@ export class AgentRunEventSink {
     return buildRuntimeInterruptionPayload(await this.services.store.getRun(run.id), boundary);
   }
 }
-
-export { AgentOrchestrationError };

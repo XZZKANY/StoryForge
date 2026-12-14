@@ -7,7 +7,7 @@ import {
   PLUGINS_FILE,
   projectBasename,
 } from '@storyforge/project-core';
-import { ProjectReadError, type ProjectReader } from '../readPort';
+import { normalizeNewlines, ProjectReadError, type ProjectReader } from '../readPort';
 import { FsToolError, readBoundedText, resolveProjectRoot } from './fsTools';
 import {
   CODEX_DEFAULT_SKILLS_DIR,
@@ -18,7 +18,7 @@ import {
   type PluginManifest,
 } from './pluginManifest';
 import { MAX_DIRECTORY_ENTRIES, ProjectTreeError, scanProjectFiles } from './projectTree';
-import { pythonStrip } from './pythonText';
+import { clipWithEllipsis, pythonStrip } from './pythonText';
 import { redactSensitiveText, type SecretContext } from './redaction';
 import { sha256Hex } from './sha256';
 import { parseWritingSkill, WRITING_SKILL_DIR, type WritingSkill } from './writingSkills';
@@ -41,6 +41,8 @@ export type PluginDescription = {
   /** 插件文件夹的绝对路径。 */
   readonly root: string;
   readonly manifest: PluginManifest | null;
+  /** StoryForge 自带的插件（插件根下有宿主写的标记文件）：不能移除，每本书照样能不选。 */
+  readonly bundled: boolean;
   readonly skills: PluginEntry[];
   readonly styles: PluginEntry[];
   readonly instructions: PluginInstructions | null;
@@ -52,6 +54,8 @@ export const PLUGIN_ENTRY_MAX = 20;
 /** 插件指令片段的上限（码点数），超出保留开头。 */
 export const PLUGIN_INSTRUCTIONS_MAX_CHARS = 4_000;
 export const PLUGIN_INSTRUCTIONS_PATH = '指令.md';
+// 宿主放进插件库的自带插件带这个标记文件；与 Rust plugin_library.rs 的 BUNDLED_MARKER 相同。
+const BUNDLED_MARKER = '.storyforge-bundled';
 const SKILL_ENTRY = 'SKILL.md';
 
 const optional = (error: unknown) =>
@@ -61,6 +65,15 @@ const optional = (error: unknown) =>
 
 const unreadable = (path: string, error: unknown) =>
   `读不到 ${path}${error instanceof FsToolError || error instanceof ProjectTreeError ? `：${error.message}` : '。'}`;
+
+async function hasBundledMarker(reader: ProjectReader, root: string): Promise<boolean> {
+  try {
+    return (await reader.inspectProjectPath(root, BUNDLED_MARKER)).entryKind === 'file';
+  } catch (error) {
+    if (optional(error)) return false;
+    throw error;
+  }
+}
 
 /** present=false 是没有这个文件；present=true 而 text=null 是有但读不出（已记 problem）。 */
 async function readPluginText(
@@ -117,12 +130,6 @@ const ENTRY_NAME_MAX_CHARS = 40;
 const ENTRY_WHEN_MAX_CHARS = 80;
 const BLOCK_SCALAR = new Set(['>', '>-', '>+', '|', '|-', '|+']);
 
-/** 与 writingSkills 的截断同语义：超出按码点保留开头再加「……」。 */
-const cut = (text: string, limit: number) => {
-  const points = Array.from(text);
-  return points.length > limit ? `${points.slice(0, limit).join('')}……` : text;
-};
-
 const indentOf = (line: string) => /^\s*/.exec(line)![0].length;
 
 /** YAML 标量的最小归一：去成对引号；块标量把后面缩进更深的连续行去缩进后用空格连起来。 */
@@ -155,7 +162,7 @@ function pluginEntryFields(
   content: string,
 ): Pick<PluginEntry, 'name' | 'when' | 'body'> {
   const { body } = parseWritingSkill(namePath, content);
-  const header = /^---\n([\s\S]*?)\n---\n?/.exec(content.replace(/\r\n?/g, '\n'));
+  const header = /^---\n([\s\S]*?)\n---\n?/.exec(normalizeNewlines(content));
   const lines = header ? header[1].split('\n') : [];
   const fields: { [key: string]: string } = {};
   for (let index = 0; index < lines.length; index += 1) {
@@ -177,8 +184,8 @@ function pluginEntryFields(
     fields.description ||
     pythonStrip(firstLine.replace(/^#+\s*/, ''));
   return {
-    name: cut(name, ENTRY_NAME_MAX_CHARS),
-    when: cut(when, ENTRY_WHEN_MAX_CHARS),
+    name: clipWithEllipsis(name, ENTRY_NAME_MAX_CHARS),
+    when: clipWithEllipsis(when, ENTRY_WHEN_MAX_CHARS),
     body,
   };
 }
@@ -278,6 +285,7 @@ export async function describePlugin(
     id: projectBasename(pluginRoot),
     root: pluginRoot,
     manifest: null as PluginManifest | null,
+    bundled: false,
     skills: [] as PluginEntry[],
     styles: [] as PluginEntry[],
     instructions: null as PluginInstructions | null,
@@ -290,6 +298,7 @@ export async function describePlugin(
     problems.push(`插件文件夹不存在或读不到：${pluginRoot}`);
     return description;
   }
+  description.bundled = await hasBundledMarker(reader, pluginRoot);
 
   let skillsDir: string | null = CONVERSATION_SKILL_DIR;
   let codex = false;

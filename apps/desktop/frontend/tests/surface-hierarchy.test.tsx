@@ -7,7 +7,7 @@ import { test } from 'vitest';
 import { AppDialogHost } from '../src/components/app/AppDialog';
 import { ProjectLibrary } from '../src/components/app/ProjectLibrary';
 import { ComposerSurface } from '../src/components/chat-window/Composer';
-import { ConversationHeader } from '../src/components/chat-window/panels';
+import { ConversationHeader } from '../src/components/chat-window/ConversationHeader';
 import { ActivityBar } from '../src/components/shell/ActivityBar';
 import { AssistantPanelFrame } from '../src/components/shell/AssistantPanelFrame';
 import { EditorTabs } from '../src/components/shell/EditorTabs';
@@ -362,7 +362,7 @@ test('复合输入框焦点反馈只由外层负责，内层控件豁免全局�
   }
 
   // CommandPalette 状态下放且挂载即 focus，走源文本断言（同 app.test.tsx）。
-  const paletteSource = readFileSync('src/components/CommandPalette.tsx', 'utf8');
+  const paletteSource = readFileSync('src/components/command-palette/CommandPalette.tsx', 'utf8');
   assert.match(paletteSource, /className="sf-inner-input [^"]*outline-none/);
 });
 
@@ -373,6 +373,6 @@ test('reduced-motion 归零保留状态载体：animate-ping/pulse 降级为常�
   assert.match(reduced[1], /\.animate-ping,\s*\.animate-pulse\s*\{[^}]*animation:\s*none/s);
   // 贴底操作条的反向投影走 token，不再允许任意值/内联阴影漂移。
   assert.match(css, /--shadow-bar-top:\s*0 -4px 16px/);
-  const panels = readFileSync('src/components/chat-window/panels.tsx', 'utf8');
-  assert.doesNotMatch(panels, /shadow-\[0_-4px/);
+  const actionBar = readFileSync('src/components/chat-window/RunActionBar.tsx', 'utf8');
+  assert.doesNotMatch(actionBar, /shadow-\[0_-4px/);
 });

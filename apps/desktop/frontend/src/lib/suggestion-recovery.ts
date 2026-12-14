@@ -1,7 +1,8 @@
 import type { AssistantFileSuggestion } from './assistant-suggestions';
 import { createSuggestionChangeSet, type SuggestionChangeSet } from './suggestion-change-set';
+import { joinPath, withProjectSeparator } from './fs-path-ops';
 import { relativeToProject } from './project-context';
-import { TauriFileSystem } from './tauri-fs';
+import { TauriFileSystem } from './host/tauri-fs';
 import { readReceiptAuditPayload, verifyReceiptAudit } from './writeback-audit';
 import { readRevisionLoopPayload, type RevisionLoopRecord } from './author-loop';
 import type { WritebackRequest } from './writeback-receipt-types';
@@ -13,7 +14,7 @@ import {
 import { getAssistantSession } from './api/assistant';
 import { getAgentRunEvents } from './api/agent-runs';
 import { sendAgentControlMessage, isAgentErrorMessage } from './api/agent-socket';
-import { withNativeDelivery } from './native-delivery';
+import { withNativeDelivery } from './host/native-delivery';
 
 type RequestDescriptor = { request: WritebackRequest; semanticPayload: string };
 export type PendingSuggestionDescriptor = {
@@ -26,26 +27,20 @@ export type PendingSuggestionDescriptor = {
 
 async function journalPath(project: string, file: string): Promise<string> {
   const relative = relativePathInsideProject(project, file);
-  if (!relative) throw new Error('恢复提案的目标不在原项目内');
+  if (!relative) throw new Error('恢复提案的目标不在原作品内');
   const identity = /^[a-z]:[/\\]/i.test(project) ? relative.toLowerCase() : relative;
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(identity));
   const label = Array.from(new Uint8Array(digest), (byte) =>
     byte.toString(16).padStart(2, '0'),
   ).join('');
-  const separator = project.includes('\\') ? '\\' : '/';
-  return [
-    project.replace(/[/\\]+$/, ''),
-    '.storyforge',
-    'pending-suggestions',
-    `${label}.json`,
-  ].join(separator);
+  return joinPath(project, '.storyforge', 'pending-suggestions', `${label}.json`);
 }
 async function readJournal(
   project: string,
   file: string,
 ): Promise<{ path: string; raw: string | null }> {
   const path = await journalPath(project, file);
-  const raw = (await TauriFileSystem.pathExists(path))
+  const raw = (await TauriFileSystem.projectPathExists(project, path))
     ? await TauriFileSystem.readProjectFile(project, path)
     : null;
   return { path, raw };
@@ -125,17 +120,25 @@ function proposal(value: unknown): value is AssistantFileSuggestion {
   return value.operationView === undefined;
 }
 
-function decodeDescriptor(raw: string | null, file: string): PendingSuggestionDescriptor | null {
+function decodeDescriptor(
+  project: string,
+  raw: string | null,
+  file: string,
+): PendingSuggestionDescriptor | null {
   if (raw === null) return null;
   const value: unknown = JSON.parse(raw);
   if (value === null) return null; // A durable dismissal, not an applied-op authority.
+  // 旧版文件树拼出过混合分隔符的路径，日志里可能存着那种写法：读出时换成作品根的写法再核对。
+  const target = withProjectSeparator(project, file);
+  const sameFile = (path: unknown) =>
+    typeof path === 'string' && withProjectSeparator(project, path) === target;
   if (
     !object(value) ||
     value.version !== 1 ||
     typeof value.owner !== 'string' ||
     !value.owner ||
     !proposal(value.proposal) ||
-    value.proposal.filePath !== file ||
+    !sameFile(value.proposal.filePath) ||
     !Array.isArray(value.requests)
   )
     throw new Error('待确认修订的恢复信息损坏，请核对版本或重新生成；未自动写入正文');
@@ -149,22 +152,27 @@ function decodeDescriptor(raw: string | null, file: string): PendingSuggestionDe
       !['operationKey', 'source', 'path', 'content'].every(
         (field) => typeof fields[field] === 'string',
       ) ||
-      fields.path !== file ||
+      !sameFile(fields.path) ||
       keys.has(String(fields.operationKey))
     )
       throw new Error('待确认修订的请求描述无效；未自动写入正文');
-    const request = item.request as WritebackRequest;
+    const request = { ...(item.request as WritebackRequest), path: target };
     keys.add(request.operationKey);
     requests.push({ request, semanticPayload: item.semanticPayload });
   }
-  return { version: 1, owner: value.owner, proposal: value.proposal, requests };
+  return {
+    version: 1,
+    owner: value.owner,
+    proposal: { ...value.proposal, filePath: target },
+    requests,
+  };
 }
 
 export async function loadPendingSuggestion(
   project: string,
   file: string,
 ): Promise<PendingSuggestionDescriptor | null> {
-  return decodeDescriptor((await readJournal(project, file)).raw, file);
+  return decodeDescriptor(project, (await readJournal(project, file)).raw, file);
 }
 
 /**
@@ -172,26 +180,23 @@ export async function loadPendingSuggestion(
  * 只看日志本身（名字须与目标路径对得上），不结算运行；读不了的日志跳过，不挡作品打开。
  */
 export async function listPendingNewFileTargets(project: string): Promise<string[]> {
-  const separator = project.includes('\\') ? '\\' : '/';
-  const directory = [project.replace(/[/\\]+$/, ''), '.storyforge', 'pending-suggestions'].join(
-    separator,
-  );
-  if (!(await TauriFileSystem.pathExists(directory))) return [];
+  const directory = joinPath(project, '.storyforge', 'pending-suggestions');
+  if (!(await TauriFileSystem.projectPathExists(project, directory))) return [];
   const targets: string[] = [];
-  for (const entry of await TauriFileSystem.listDir(directory)) {
+  for (const entry of await TauriFileSystem.listProjectDir(project, directory)) {
     if (entry.isDir || !entry.name.endsWith('.json')) continue;
     try {
       const raw = await TauriFileSystem.readProjectFile(project, entry.path);
       const value: unknown = JSON.parse(raw);
       if (!object(value) || !object(value.proposal) || typeof value.proposal.filePath !== 'string')
         continue;
-      const descriptor = decodeDescriptor(raw, value.proposal.filePath);
+      const descriptor = decodeDescriptor(project, raw, value.proposal.filePath);
       if (!descriptor || descriptor.proposal.before !== '') continue;
       const file = descriptor.proposal.filePath;
       if (
         normalizePathForMatch(await journalPath(project, file)) !==
           normalizePathForMatch(entry.path) ||
-        (await TauriFileSystem.pathExists(file))
+        (await TauriFileSystem.projectPathExists(project, file))
       )
         continue;
       targets.push(file);
@@ -214,7 +219,7 @@ export function capturePendingSuggestion(
     requests: [],
   };
   if (!relativePathInsideProject(project, original.filePath))
-    throw new Error('修订目标不在原项目内');
+    throw new Error('修订目标不在原作品内');
   return descriptor;
 }
 
@@ -225,7 +230,7 @@ export async function persistPendingSuggestion(
   deliveryTicket?: string,
 ): Promise<void> {
   const { path, raw } = await readJournal(project, descriptor.proposal.filePath);
-  const previous = decodeDescriptor(raw, descriptor.proposal.filePath);
+  const previous = decodeDescriptor(project, raw, descriptor.proposal.filePath);
   if (previous && (await verifyJournalSettled(project, previous)) && previous.proposal.runId) {
     const recovered = await recoverSuggestionOperations(project, previous);
     if (recovered.changeSet.operations.every((op) => recovered.appliedOpIds.has(op.id)))
@@ -249,7 +254,7 @@ export async function rememberSuggestionRequest(
   deliveryTicket?: string,
 ): Promise<void> {
   const { path, raw } = await readJournal(project, owner.proposal.filePath);
-  const stored = decodeDescriptor(raw, owner.proposal.filePath);
+  const stored = decodeDescriptor(project, raw, owner.proposal.filePath);
   // A replacement or explicit dismissal owns the slot; late writes cannot resurrect it.
   if (!stored || stored.owner !== owner.owner || raw === null) return;
   const existing = stored.requests.find(
@@ -274,15 +279,12 @@ export async function rememberSuggestionRequest(
 
 export class MissingSuggestionAudit extends Error {
   constructor() {
-    super('正文已有持久写回回执，但闭环记录缺失；可以明确补记，不会重写正文');
+    super('正文已有持久写入回执，但闭环记录缺失；可以明确补记，不会重写正文');
   }
 }
 
 function receiptAuditPath(project: string, operationId: string): string {
-  const separator = project.includes('\\') ? '\\' : '/';
-  return [project.replace(/[/\\]+$/, ''), '.storyforge', 'author-loop', `${operationId}.md`].join(
-    separator,
-  );
+  return joinPath(project, '.storyforge', 'author-loop', `${operationId}.md`);
 }
 
 /** A new proposal/dismissal must not erase the only repair descriptor for an admitted write. */
@@ -298,9 +300,10 @@ async function verifyJournalSettled(
       continue;
     }
     if (receipt.state !== 'applied' || !receipt.receiptPersisted)
-      throw new Error('原写回结果尚未确定，已保留恢复记录；请先核对正文与版本');
+      throw new Error('原写入结果尚未确定，已保留恢复记录；请先核对正文与版本');
     const path = receiptAuditPath(project, receipt.operationId);
-    if (!(await TauriFileSystem.pathExists(path))) throw new MissingSuggestionAudit();
+    if (!(await TauriFileSystem.projectPathExists(project, path)))
+      throw new MissingSuggestionAudit();
     await verifyReceiptAudit(project, path, receipt.operationId, semanticPayload);
   }
   return allApplied;
@@ -312,7 +315,7 @@ export async function forgetPendingSuggestion(
 ): Promise<void> {
   await withNativeDelivery(project, async (ticket) => {
     const { path, raw } = await readJournal(project, owner.proposal.filePath);
-    const stored = decodeDescriptor(raw, owner.proposal.filePath);
+    const stored = decodeDescriptor(project, raw, owner.proposal.filePath);
     if (stored?.owner !== owner.owner || raw === null) return;
     await verifyJournalSettled(project, stored);
     // CAS a tombstone instead of read-then-delete, so a late completion cannot erase a replacement.
@@ -379,9 +382,9 @@ export async function recoverSuggestionOperations(
       throw new Error('恢复请求的审计语义不匹配；未自动写入正文');
     const receipt = await TauriFileSystem.inspectWritebackReceipt(project, request);
     if (receipt?.state !== 'applied' || !receipt.receiptPersisted)
-      throw new Error('修订写回结果尚未确定，请核对正文与版本；不会自动重放旧决定');
+      throw new Error('修订写入结果尚未确定，请核对正文与版本；不会自动重放旧决定');
     const auditPath = receiptAuditPath(project, receipt.operationId);
-    if (!(await TauriFileSystem.pathExists(auditPath))) {
+    if (!(await TauriFileSystem.projectPathExists(project, auditPath))) {
       if (!repairMissingAudit) throw new MissingSuggestionAudit();
       const record = readRevisionLoopPayload(project, original.filePath, semanticPayload);
       await repairMissingAudit({ ...record, operationId: receipt.operationId });
@@ -409,7 +412,7 @@ export async function readSuggestionAcceptance(
   const payload = await readReceiptAuditPayload(project, request);
   if (payload === null) return null;
   const record = readRevisionLoopPayload(project, request.path, payload);
-  if (record.patchId !== suggestionId) throw new Error('原写回审计与当前修订身份不匹配');
+  if (record.patchId !== suggestionId) throw new Error('原写入审计与当前修订身份不匹配');
   return record;
 }
 
@@ -448,7 +451,7 @@ export async function settleSuggestionRun(
     normalizePathForMatch(session.project_path).replace(/\/$/, '') !==
       normalizePathForMatch(project).replace(/\/$/, '')
   )
-    throw new Error('原会话不属于当前项目，不能结算其他项目的运行');
+    throw new Error('原会话不属于当前作品，不能结算其他作品的运行');
   if (original.requiresConfirmation === false) {
     if (decision === 'observe') return undefined;
     const completed = [...events]
@@ -466,7 +469,7 @@ export async function settleSuggestionRun(
       latestExecution.payload?.run_id !== original.runId ||
       events.lastIndexOf(latestExecution) > events.lastIndexOf(completed)
     )
-      throw new Error('自动修订已写回，但原运行完成状态尚未确认；请核对原运行');
+      throw new Error('自动修订已写进文件，但原运行完成状态尚未确认；请核对原运行');
     return 'completed';
   }
   const pendingEvent = [...events]
@@ -490,7 +493,7 @@ export async function settleSuggestionRun(
     !target ||
     normalizePathForMatch(target) !== normalizePathForMatch(original.filePath)
   )
-    throw new Error('原运行与修订归属不匹配，已保留写回记录供核对');
+    throw new Error('原运行与修订归属不匹配，已保留写入记录供核对');
   const started = events
     .slice(0, pendingIndex)
     .reverse()
@@ -505,7 +508,7 @@ export async function settleSuggestionRun(
         ['agent_execution_started', 'agent_execution_claimed'].includes(event.event_type),
       )
   )
-    throw new Error('原运行的执行归属已变化，不能用旧写回批准新执行');
+    throw new Error('原运行的执行归属已变化，不能用旧的那次写入批准新执行');
   const terminal = events
     .slice(pendingIndex + 1)
     .reverse()
@@ -524,7 +527,7 @@ export async function settleSuggestionRun(
       (terminal.payload?.control_type === 'deny_permission' &&
         terminal.event_type !== 'agent_run_failed')
     )
-      throw new Error('原运行已结束但不是该批准结果，请核对；不会重放写回');
+      throw new Error('原运行已结束但不是该批准结果，请核对；不会重放写入');
     if (decision === 'observe')
       return terminal.payload?.control_type === 'deny_permission' ? 'failed' : undefined;
     if (terminal.payload?.control_type !== controlType)

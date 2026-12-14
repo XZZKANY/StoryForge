@@ -1,10 +1,11 @@
+import { serializePluginsFile, STARTER_PLUGIN_NAME } from '@storyforge/project-core';
 import { beforeEach, expect, test, vi } from 'vitest';
 import { createBlankStoryProject, blankStoryProjectPath } from '../src/lib/project/create';
-import { TauriFileSystem } from '../src/lib/tauri-fs';
+import { TauriFileSystem } from '../src/lib/host/tauri-fs';
 
-vi.mock('../src/lib/tauri-fs', () => ({
+vi.mock('../src/lib/host/tauri-fs', () => ({
   TauriFileSystem: {
-    pathExists: vi.fn(),
+    projectPathExists: vi.fn(),
     createDir: vi.fn(),
     writeFile: vi.fn(),
     deletePath: vi.fn(),
@@ -13,7 +14,7 @@ vi.mock('../src/lib/tauri-fs', () => ({
 
 beforeEach(() => {
   vi.resetAllMocks();
-  vi.mocked(TauriFileSystem.pathExists).mockResolvedValue(false);
+  vi.mocked(TauriFileSystem.projectPathExists).mockResolvedValue(false);
   vi.mocked(TauriFileSystem.createDir).mockResolvedValue(undefined);
   vi.mocked(TauriFileSystem.writeFile).mockResolvedValue(undefined);
 });
@@ -32,6 +33,7 @@ test('creates only a blank canonical structure and the explicitly named book pro
   expect(writes.map(([, path]) => path)).toEqual([
     root + '/大纲/项目说明.md',
     root + '/.storyforge/book.json',
+    root + '/.storyforge/plugins.json',
   ]);
   expect(writes.every(([owner]) => owner === root)).toBe(true);
   expect(JSON.parse(writes[1][2])).toEqual({
@@ -42,6 +44,7 @@ test('creates only a blank canonical structure and the explicitly named book pro
     cover: null,
     wordGoal: 0,
   });
+  expect(writes[2][2]).toBe(serializePluginsFile([STARTER_PLUGIN_NAME]));
 });
 
 test.each([
@@ -78,7 +81,7 @@ test.each([
   'a'.repeat(256),
 ])('rejects illegal Windows child name %j before touching the filesystem', async (title) => {
   await expect(createBlankStoryProject('D:/Books', title)).rejects.toThrow();
-  expect(TauriFileSystem.pathExists).not.toHaveBeenCalled();
+  expect(TauriFileSystem.projectPathExists).not.toHaveBeenCalled();
   expect(TauriFileSystem.createDir).not.toHaveBeenCalled();
 });
 
@@ -96,8 +99,10 @@ test.each(['', 'Books', 'D:Books', 'D:/Books/../Other'])(
 );
 
 test('refuses an existing directory without reusing it or overwriting any file', async () => {
-  vi.mocked(TauriFileSystem.pathExists).mockResolvedValue(true);
+  vi.mocked(TauriFileSystem.projectPathExists).mockResolvedValue(true);
   await expect(createBlankStoryProject('D:/Books', '第一本')).rejects.toThrow('已存在');
+  // 与随后建目录同一个围栏：所选保存位置当根。
+  expect(TauriFileSystem.projectPathExists).toHaveBeenCalledWith('D:/Books', 'D:/Books/第一本');
   expect(TauriFileSystem.createDir).not.toHaveBeenCalled();
   expect(TauriFileSystem.writeFile).not.toHaveBeenCalled();
   expect(TauriFileSystem.deletePath).not.toHaveBeenCalled();
@@ -136,6 +141,6 @@ test('concurrent same-name creation has a single root claim and only the winner 
   ]);
   expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
   expect(results.filter((result) => result.status === 'rejected')).toHaveLength(1);
-  expect(TauriFileSystem.writeFile).toHaveBeenCalledTimes(2);
+  expect(TauriFileSystem.writeFile).toHaveBeenCalledTimes(3);
   expect(TauriFileSystem.deletePath).not.toHaveBeenCalled();
 });

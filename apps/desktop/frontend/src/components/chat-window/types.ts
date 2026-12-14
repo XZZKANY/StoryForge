@@ -6,6 +6,7 @@ import type { ContextBundle } from '../../lib/project-context';
 import type { LayoutMode } from '../shell/useShellState';
 import type { HandoffChapter } from '../../lib/chapter-handoff';
 import type { ObservatoryPromises } from '../../lib/observations';
+import type { WriteBatchGrant } from '../../lib/write-batch-grant';
 
 export type ChatWindowProps = {
   projectPath: string | null;
@@ -50,17 +51,16 @@ export type AgentTextSettlement =
 
 export type AgentStepStatus = 'pending' | 'running' | 'waiting' | 'completed' | 'failed';
 
-// 工具步骤的结构化指标：从 output_summary 抽出的 key-value，用小 chip 平铺，
-// 免得延迟 / 上下文数 / 问题数挤在一行中文长串里难扫读（detail 仍作纯文本回退）。
-export type AgentStepMetric = { label: string; value: string };
-
 export type AgentStep = {
   id: string;
   title: string;
   tool: string;
   status: AgentStepStatus;
   detail: string;
-  metrics?: AgentStepMetric[];
+  /** 工具步骤行右侧的淡字（「问题 3 个」「12 秒」）；有它时行内不再显示纯文本 detail。 */
+  metrics?: string[];
+  /** 这一步用的模型，只进步骤行的悬停提示。 */
+  model?: string;
   filePath?: string;
   patchId?: string;
   /** 这次工具调用读过的文件（引擎记的原样路径），给对话栏「上下文」列出来。 */
@@ -144,7 +144,23 @@ export type RunAuthorAgentOptions = {
   planFallback?: boolean;
   /** 引用章等显式上下文：并入 context bundle 的 pinnedFiles，不改写作者原话。 */
   explicitContextPaths?: string[];
+  /** 批量写章的一次性授权：只有调度器会带，只对这一批计划里的写章生效（`lib/write-batch-grant.ts`）。 */
+  writeBatchGrant?: WriteBatchGrant;
 };
+
+/**
+ * 发起的这一轮最后怎样了，给要接着往下走的调用方（批量写章调度器）用；平时的调用方不看。
+ * not_dispatched：没发出去（没打开作品、AI 正忙、结果未知等）；unsettled：发出去了但这里拿不到结果
+ * （中途切了会话或作品、结果未知）；settled：拿到了终态，proposal 是交给编辑器的那份修订。
+ */
+export type RunAuthorAgentOutcome =
+  | { kind: 'not_dispatched' }
+  | { kind: 'unsettled'; runId: string }
+  | {
+      kind: 'settled';
+      runId: string;
+      proposal: { patchId: string; filePath: string; requiresConfirmation: boolean } | null;
+    };
 
 export type RunAuthorAgent = (
   goal: string,
@@ -152,7 +168,7 @@ export type RunAuthorAgent = (
   intent?: 'file.revise' | 'chapter.write' | 'chapter.polish',
   excludedKnowledgeIds?: string[],
   options?: RunAuthorAgentOptions,
-) => Promise<void>;
+) => Promise<RunAuthorAgentOutcome>;
 
 export type PendingRepairCommand = {
   command_id: string;

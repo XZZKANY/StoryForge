@@ -1,10 +1,11 @@
 import { invokedSkillNames } from '@storyforge/project-core';
 import { useRef, useState } from 'react';
 
-import { Button, FloatingSurface, IconButton } from '../ui';
+import { Button, FloatingSurface, IconButton, MenuItem, MenuSurface, PlainButton } from '../ui';
 import { emitOpenFileRequest } from '../../lib/assistant-events';
 import { FileText, Layers, Search } from '../icons/shell-icons';
 import { runContextReads, skillsUsedThisRun } from './context-panel';
+import { PluginsBlock } from './PluginsBlock';
 import type { AgentRun } from './types';
 import { useAgentInstructions } from './useAgentInstructions';
 import {
@@ -19,9 +20,11 @@ export const CONTEXT_PANEL_ID = 'conversation-context-panel';
 export function ContextPanelToggle({
   projectPath,
   run,
+  onOpenSettings,
 }: {
   projectPath: string | null;
   run: AgentRun | null;
+  onOpenSettings?: () => void;
 }) {
   const triggerRef = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
@@ -52,7 +55,17 @@ export function ContextPanelToggle({
           onDismiss={() => setOpen(false)}
           className="w-[22rem] animate-fade-in rounded-lg border border-border bg-surface shadow-dropdown"
         >
-          <ContextPanel projectPath={projectPath} run={run} />
+          <ContextPanel
+            projectPath={projectPath}
+            run={run}
+            onOpenSettings={
+              onOpenSettings &&
+              (() => {
+                setOpen(false);
+                onOpenSettings();
+              })
+            }
+          />
         </FloatingSurface>
       )}
     </>
@@ -181,32 +194,28 @@ function NewSkillButton({
         新建
       </Button>
       {open && (
-        <FloatingSurface
-          role="menu"
+        <MenuSurface
           aria-label="按模板新建技能"
           triggerRef={triggerRef}
           align="end"
           onDismiss={() => setOpen(false)}
-          className="w-64 animate-fade-in rounded-lg border border-border bg-surface p-1 shadow-dropdown"
+          className="w-64"
           data-testid="context-skills-templates"
         >
           {SKILL_TEMPLATES.map((skill) => (
-            <button
+            <MenuItem
               key={skill.name}
-              role="menuitem"
-              type="button"
-              className="flex w-full flex-col items-start rounded-sm px-2.5 py-1.5 text-left hover:bg-elevated"
               onClick={() => {
                 setOpen(false);
                 onCreate(skill);
               }}
               data-testid="context-skill-template"
             >
-              <span className="text-xs text-foreground">{skill.name}</span>
-              <span className="w-full truncate text-2xs text-subtle">{skill.when}</span>
-            </button>
+              <span className="block truncate text-foreground">{skill.name}</span>
+              <span className="block truncate text-2xs text-subtle">{skill.when}</span>
+            </MenuItem>
           ))}
-        </FloatingSurface>
+        </MenuSurface>
       )}
     </>
   );
@@ -292,15 +301,14 @@ function SkillsBlock({ projectPath, run }: { projectPath: string | null; run: Ag
                     {row}
                   </div>
                 ) : (
-                  <button
-                    type="button"
+                  <PlainButton
                     className="flex w-full min-w-0 items-center gap-1.5 rounded-md px-1.5 py-0.5 text-left text-xs transition-colors hover:bg-elevated"
                     onClick={() => emitOpenFileRequest(skill.filePath!)}
                     title={`在编辑器打开 ${skill.path}`}
                     data-testid="context-skill"
                   >
                     {row}
-                  </button>
+                  </PlainButton>
                 )}
               </li>
             );
@@ -327,8 +335,7 @@ function RunReadsBlock({ projectPath, run }: { projectPath: string | null; run: 
           {reads.files.map((file) => (
             <li key={file.path}>
               {file.filePath ? (
-                <button
-                  type="button"
+                <PlainButton
                   className="flex w-full min-w-0 items-center gap-1.5 rounded-md px-1.5 py-0.5 text-left text-xs text-foreground transition-colors hover:bg-elevated"
                   onClick={() => emitOpenFileRequest(file.filePath!)}
                   title="在编辑器打开"
@@ -336,7 +343,7 @@ function RunReadsBlock({ projectPath, run }: { projectPath: string | null; run: 
                 >
                   <FileText size={12} strokeWidth={1.6} className="flex-shrink-0 text-subtle" />
                   <span className="min-w-0 truncate">{file.path}</span>
-                </button>
+                </PlainButton>
               ) : (
                 <span
                   className="flex min-w-0 items-center gap-1.5 px-1.5 py-0.5 text-xs text-muted"
@@ -371,21 +378,28 @@ function RunReadsBlock({ projectPath, run }: { projectPath: string | null; run: 
   );
 }
 
-/** 「上下文」浮窗里的内容：作者能看到 AI 每轮带着什么、有哪些技能、这一轮读了什么。 */
+/** 「上下文」浮窗里的内容：作者能看到 AI 每轮带着什么、有哪些技能、这一轮读了什么。对话侧栏里也放这一份。 */
 export function ContextPanel({
   projectPath,
   run,
+  onOpenSettings,
+  scrollClassName = 'max-h-[min(70vh,36rem)] overflow-y-auto',
 }: {
   projectPath: string | null;
   run: AgentRun | null;
+  onOpenSettings?: () => void;
+  /** 浮窗里自己限高滚动；放进侧栏时由侧栏滚，传空串。 */
+  scrollClassName?: string;
 }) {
   return (
-    <div
-      className="max-h-[min(70vh,36rem)] divide-y divide-border overflow-y-auto"
-      data-testid="context-panel"
-    >
+    <div className={`divide-y divide-border ${scrollClassName}`} data-testid="context-panel">
       <InstructionsBlock projectPath={projectPath} />
       <SkillsBlock projectPath={projectPath} run={run} />
+      <PluginsBlock
+        projectPath={projectPath}
+        title={<BlockTitle title="插件" hint="本机插件库 · 勾选这本书要用的" />}
+        onOpenSettings={onOpenSettings}
+      />
       <RunReadsBlock projectPath={projectPath} run={run} />
     </div>
   );

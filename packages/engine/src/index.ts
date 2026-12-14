@@ -293,13 +293,14 @@ export {
   suggestedActionsForReview,
 } from './kernel/reviewSkills';
 export type { ReviewIssue } from './kernel/reviewSkills';
+export type { LlmPort } from './kernel/llmPort';
 export {
   heuristicReviewReasoner,
   llmReviewReasoner,
   MAX_REVIEW_PROMPT_CHARS,
   REVIEW_AGENT_KEYS,
 } from './kernel/reviewReasoning';
-export type { ReviewLlmPort, ReviewReasoner, ReviewSubagentResult } from './kernel/reviewReasoning';
+export type { ReviewReasoner, ReviewSubagentResult } from './kernel/reviewReasoning';
 export {
   buildMultiAgentReviewReport,
   continuitySubagentHandler,
@@ -331,7 +332,6 @@ export {
   MIN_CHAPTERS,
   PER_CHAPTER_CHAR_BUDGET,
 } from './kernel/crossChapter';
-export type { CrossChapterLlmPort } from './kernel/crossChapter';
 export {
   ANALYSIS_KEYS,
   ANALYSIS_SCHEMA_VERSION,
@@ -348,7 +348,7 @@ export {
   selectRepresentativeChapters,
   SELECTION_STRATEGY_VERSION,
 } from './kernel/bookBreakdown';
-export type { BreakdownLlmPort, BreakdownModel } from './kernel/bookBreakdown';
+export type { BreakdownModel } from './kernel/bookBreakdown';
 export { DocxReadError, readDocxText } from './kernel/docx';
 export { executeIdeCommand, IDE_COMMANDS } from './kernel/ideCommands';
 export { recordBookBreakdownRun } from './loop/bookBreakdownRun';
@@ -657,6 +657,73 @@ export {
   type FactRecordDeps,
   type FactRecordInput,
 } from './loop/factRecord';
+export {
+  BATCH_CAP_FACTOR,
+  CHAR_ESTIMATE_SCALE,
+  ESTIMATED_TOKENS_PER_CHAR,
+  formatTokenCount,
+  HISTORY_SAMPLE_RUNS,
+  MAX_BATCH_RANGE,
+  planWriteBatch,
+  runUsage,
+  sumRunUsage,
+  writeChapterHistory,
+  type RunUsage,
+  type WriteBatchBlocker,
+  type WriteBatchBlockerCode,
+  type WriteBatchChapter,
+  type WriteBatchChapterStatus,
+  type WriteBatchDeps,
+  type WriteBatchEstimate,
+  type WriteBatchInput,
+  type WriteBatchPlan,
+  type WriteBatchStoreDeps,
+  type WriteChapterHistory,
+} from './loop/writeBatch';
+export {
+  INTERFACE_STOP_CODES,
+  parseWriteBatchRecord,
+  readWriteBatchRecord,
+  WRITE_BATCH_RELATIVE_PATH,
+  WRITE_BATCH_STOP_CODES,
+  WRITE_BATCH_VERSION,
+  type WriteBatchChapterState,
+  type WriteBatchCheck,
+  type WriteBatchLeg,
+  type WriteBatchLegRun,
+  type WriteBatchRecord,
+  type WriteBatchRecordChapter,
+  type WriteBatchStatus,
+  type WriteBatchStop,
+  type WriteBatchStopCode,
+} from './loop/writeBatchRecord';
+export {
+  checkSummary,
+  checkWriteBatchUndoChapter,
+  markWriteBatchReviewed,
+  nextWriteBatchStep,
+  planWriteBatchUndo,
+  previewWriteBatchResume,
+  readWriteBatch,
+  recordWriteBatchChapter,
+  recordWriteBatchUndo,
+  recoverInterruptedWriteBatch,
+  resumeWriteBatch,
+  startWriteBatch,
+  stopWriteBatch,
+  WriteBatchError,
+  type WriteBatchMismatch,
+  type WriteBatchRunDeps,
+  type WriteBatchStartResult,
+  type WriteBatchStep,
+  type WriteBatchUndoBlocker,
+  type WriteBatchUndoBlockerCode,
+  type WriteBatchUndoChapter,
+  type WriteBatchUndoPlan,
+  type WriteBatchView,
+  type WriteBatchViewChapter,
+  type WriteBatchViewRecord,
+} from './loop/writeBatchSteps';
 export { resolveDisputedFact, retireFact } from './kernel/factLedger';
 export {
   MAX_BACKFILL_CHAPTERS,

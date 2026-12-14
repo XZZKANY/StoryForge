@@ -1,18 +1,17 @@
+import { countProseChars } from '@storyforge/project-core';
 import { FACT_KINDS } from '../kernel/factLedger';
 import {
   dumpJson,
   escapeStrayQuotes,
   InputDomainError,
   isJsonObject,
-  parseJson,
+  parseModelJson,
   type JsonValue,
+  type Obj,
 } from '../kernel/json';
-import { pythonStrip } from '../kernel/pythonText';
-import { locateQuote, QUOTE_WHITESPACE } from '../kernel/quoteLocation';
+import { codePoints, pythonStrip } from '../kernel/pythonText';
+import { locateQuote } from '../kernel/quoteLocation';
 import { sha256Hex } from '../kernel/sha256';
-
-type Obj = { [key: string]: unknown };
-const points = (text: string) => Array.from(text);
 
 /** 带版本、失败即关闭的章节检查：只对确切的草稿与 brief 下结论（chapter_check_protocol）。 */
 export const CHECK_PROTOCOL_VERSION = 2;
@@ -28,8 +27,11 @@ const MODEL_RULES = new Set([
   'setting_violation',
   'advisory',
 ]);
+/** 只有检查时带了总纲本章那段才认的规则；不带时提示词与校验都和从前一字不差。 */
+export const OUTLINE_RULE = 'outline_violation';
 const REPAIRABLE_RULES = new Set([
   ...[...MODEL_RULES].filter((rule) => rule !== 'advisory'),
+  OUTLINE_RULE,
   'draft_truncated',
   'word_count_out_of_range',
 ]);
@@ -90,8 +92,36 @@ export function factExtractionPrompt(content: string): string {
   );
 }
 
-export function checkPrompt(brief: Obj, content: string): string {
+/** 总纲本章那段：章纲删掉或改轻了总纲的安排，只对照章纲的检查看不出来。 */
+export type CheckOutline = { readonly path: string; readonly text: string };
+
+/** 工具载荷里的总纲本章那段；形状不对或正文为空当没有。 */
+export function checkOutlineFrom(value: unknown): CheckOutline | null {
+  if (!isJsonObject(value as JsonValue)) return null;
+  const { path, text } = value as Obj;
+  if (typeof path !== 'string' || typeof text !== 'string' || !pythonStrip(text)) return null;
+  return { path, text };
+}
+
+function outlineRule(outline: CheckOutline | null): string {
+  if (outline === null) return '';
+  return (
+    '另对照下面「总纲本章那段」（作者在全书总纲里给这一章定的安排）：' +
+    '正文没写到其中的本章事件，或把它写成了相反的结果，用 outline_violation，severity 为 hard；' +
+    '本章事件写到了，只是场景的人物、地点或经过和总纲不同，用 outline_violation，severity 为 advisory。' +
+    'message 写明总纲原本怎么安排、正文哪里不同。' +
+    'brief 里明确写了另一种安排（goal、required_beats 或 fact_adjustments 写明了不同走向）的，以 brief 为准，不算违反；' +
+    'brief 只是没提到的，照总纲查。'
+  );
+}
+
+export function checkPrompt(
+  brief: Obj,
+  content: string,
+  outline: CheckOutline | null = null,
+): string {
   const contract: Obj = Object.fromEntries(CONTRACT_KEYS.map((key) => [key, brief[key] ?? null]));
+  const rules = outline === null ? [...MODEL_RULES] : [...MODEL_RULES, OUTLINE_RULE];
   // 章纲按已写内容调整过计划时，检查器也要知道：否则照调整写的稿子会被判成漏了节拍，修复又改回去。
   const adjustments = Array.isArray(brief.fact_adjustments)
     ? (brief.fact_adjustments as Obj[])
@@ -111,7 +141,7 @@ export function checkPrompt(brief: Obj, content: string): string {
     '必须逐字复制检查源的 protocol_version,content_sha256,brief_sha256，并添加 findings 数组；' +
     '无明确问题必须返回 findings:[]，不得省略字段。' +
     '每个 finding 必须包含 rule,severity,message,line,evidence；rule 只允许 ' +
-    [...MODEL_RULES].sort().join(', ') +
+    rules.sort().join(', ') +
     '。severity 只允许 hard/advisory。' +
     '只有明确违反才用 hard；不确定的一律 advisory，advisory 规则永远只是建议。' +
     'hard 必须提供原样正文引用 evidence 和其起始行 line（从1开始，CRLF算一行）。' +
@@ -119,9 +149,13 @@ export function checkPrompt(brief: Obj, content: string): string {
     '纯建议可用 null 引用和行号。' +
     `最多 ${MAX_CHECK_FINDINGS} 条；不能完整检查时不要返回空数组冒充通过。` +
     `另输出 ${NEW_FACTS_SPEC}` +
-    `${adjustmentRule}\n` +
+    `${adjustmentRule}${outlineRule(outline)}\n` +
     `检查源：${dumpJson(checkSource(content, brief), { ensureAscii: false })}\n` +
-    `brief：${dumpJson(contract, { ensureAscii: false })}\n正文：\n${content}`
+    `brief：${dumpJson(contract, { ensureAscii: false })}\n` +
+    (outline === null
+      ? ''
+      : `总纲本章那段（${outline.path}）：\n<<<BOOK_OUTLINE_CHAPTER\n${outline.text}\nBOOK_OUTLINE_CHAPTER>>>\n`) +
+    `正文：\n${content}`
   );
 }
 
@@ -158,43 +192,29 @@ function chapterNumberAdvisories(content: string): Obj[] {
   return found;
 }
 
-const isPyInt = (value: unknown): value is number =>
+// 布尔不算，与 json.ts 的 isPyInt 不同。
+const isIntNumber = (value: unknown): value is number =>
   typeof value === 'number' && Number.isInteger(value);
-const CHECK_FENCE = /^```(?:json)?\s*([\s\S]*?)\s*```$/i;
 
 function decode(raw: unknown): Obj {
   if (isJsonObject(raw as JsonValue)) return { ...(raw as Obj) };
   if (typeof raw !== 'string') throw new InvalidCheck('检查结果不是有限 JSON。');
-  if (points(raw).length > 256_000) throw new IncompleteCheck('检查结果超过字符预算。');
-  const text = pythonStrip(raw);
-  const fence = CHECK_FENCE.exec(text);
-  const body = fence ? fence[1] : text;
-  const parse = (json: string) => parseJson(json, 'chapter check', { uniqueKeys: true });
+  if (codePoints(raw).length > 256_000) throw new IncompleteCheck('检查结果超过字符预算。');
   let parsed: JsonValue;
   try {
-    try {
-      parsed = parse(body);
-    } catch (error) {
-      if (!(error instanceof InputDomainError)) throw error;
-      // 检查器引用了直引号写的对白却没转义；修过的回复照样走下面每一道校验，猜错只会解析失败。
-      parsed = parse(escapeStrayQuotes(body));
-    }
+    // 检查器引用了直引号写的对白却没转义；修过的回复照样走下面每一道校验，猜错只会解析失败。
+    parsed = parseModelJson(raw, {
+      source: 'chapter check',
+      fence: 'block',
+      uniqueKeys: true,
+      repair: escapeStrayQuotes,
+    });
   } catch (error) {
     if (error instanceof InputDomainError) throw new InvalidCheck(error.message);
     throw error;
   }
   if (!isJsonObject(parsed)) throw new InvalidCheck('检查结果不是对象。');
   return parsed as Obj;
-}
-
-/**
- * 正文字数：空白以外的每个字。把换行也算进去，短段落的稿子会被虚抬一成以上
- * （10-16 真书第 6 章：2826 个汉字算成 3547）。
- */
-export function chapterChars(text: string): number {
-  let count = 0;
-  for (const char of text) if (!QUOTE_WHITESPACE.has(char)) count += 1;
-  return count;
 }
 
 /** 引用必须真在正文里；原文里没有这句判无效。 */
@@ -204,23 +224,28 @@ function quoteLocation(content: string, evidence: string, line: number | null): 
   return location;
 }
 
-function validateFinding(item: unknown, content: string, index: number): Obj {
+function validateFinding(
+  item: unknown,
+  content: string,
+  index: number,
+  outlineSupplied: boolean,
+): Obj {
   const keys = ['rule', 'severity', 'message', 'line', 'evidence'];
   if (!isJsonObject(item as JsonValue) || !keys.every((key) => key in (item as Obj)))
     throw new InvalidCheck(`第${index}条不是完整 finding。`);
   const { rule, severity, message, line, evidence } = item as Obj;
   if (
     typeof rule !== 'string' ||
-    !MODEL_RULES.has(rule) ||
+    !(MODEL_RULES.has(rule) || (outlineSupplied && rule === OUTLINE_RULE)) ||
     !['hard', 'advisory'].includes(severity as string)
   )
     throw new InvalidCheck('未知规则或严重性。');
-  if (typeof message !== 'string' || !pythonStrip(message) || points(message).length > 2000)
+  if (typeof message !== 'string' || !pythonStrip(message) || codePoints(message).length > 2000)
     throw new InvalidCheck('问题描述无效。');
-  if (line !== null && (!isPyInt(line) || line < 1)) throw new InvalidCheck('引用行号无效。');
+  if (line !== null && (!isIntNumber(line) || line < 1)) throw new InvalidCheck('引用行号无效。');
   if (
     evidence !== null &&
-    (typeof evidence !== 'string' || !pythonStrip(evidence) || points(evidence).length > 4096)
+    (typeof evidence !== 'string' || !pythonStrip(evidence) || codePoints(evidence).length > 4096)
   )
     throw new InvalidCheck('引用无效。');
   // 改个严重性不能让建议性规则拿到写回权。
@@ -242,11 +267,11 @@ function validateFinding(item: unknown, content: string, index: number): Obj {
 }
 
 const factText = (value: unknown, max: number): value is string =>
-  typeof value === 'string' && pythonStrip(value) !== '' && points(value).length <= max;
+  typeof value === 'string' && pythonStrip(value) !== '' && codePoints(value).length <= max;
 const optionalFactText = (value: unknown) =>
   value === null ||
   value === undefined ||
-  (typeof value === 'string' && points(value).length <= MAX_FACT_FIELD_CHARS);
+  (typeof value === 'string' && codePoints(value).length <= MAX_FACT_FIELD_CHARS);
 
 /** 一条事实：字段齐、类别在词表里、原句真在正文里；任何一处不合格只丢这一条。 */
 function verifiedFact(item: unknown, content: string): Obj | null {
@@ -299,16 +324,17 @@ export function buildCheck(
   content: string,
   brief: Obj,
   raw: unknown,
-  options: { providerFailed?: boolean } = {},
+  options: { providerFailed?: boolean; outlineSupplied?: boolean } = {},
 ): Obj {
   const providerFailed = options.providerFailed ?? false;
+  const outlineSupplied = options.outlineSupplied ?? false;
   const source = checkSource(content, brief);
   const findings: Obj[] = [];
-  const length = points(content).length;
+  const length = codePoints(content).length;
   if (!pythonStrip(content)) findings.push(failure('draft_empty', '正文为空。'));
   const minimum = Math.trunc(Number(brief.target_chars_min));
   const maximum = Math.trunc(Number(brief.target_chars_max));
-  const chars = chapterChars(content);
+  const chars = countProseChars(content);
   // 字数偏离只提示不拦稿：为它整章重写，写出来的往往还是偏（作者 10-25：「不能全重新生成」）。
   // 短到不足下限三成多半是生成坏了（截断、只回了一句），仍当硬失败去修。
   if (chars < Math.trunc(minimum * 0.7) || chars > Math.trunc(maximum * 1.3)) {
@@ -338,7 +364,7 @@ export function buildCheck(
     if (providerFailed) throw new InvalidCheck('检查 provider 未返回结果。');
     const payload = decode(raw);
     if (
-      !isPyInt(payload.protocol_version) ||
+      !isIntNumber(payload.protocol_version) ||
       Object.entries(source).some(([key, value]) => payload[key] !== value)
     )
       throw new InvalidCheck('检查源版本或摘要不匹配，请重新检查当前正文和 brief。');
@@ -350,7 +376,9 @@ export function buildCheck(
     if (items.length > MAX_CHECK_FINDINGS)
       throw new IncompleteCheck('检查结果超过协议条数上限，不能作为完整检查通过。');
     // 整份结果先全部校验，再承认任何可修复的模型结论。
-    const verified = items.map((item, index) => validateFinding(item, content, index + 1));
+    const verified = items.map((item, index) =>
+      validateFinding(item, content, index + 1, outlineSupplied),
+    );
     findings.push(...verified);
     coverage.findings_validated = verified.length;
     coverage.result_complete = true;
@@ -393,7 +421,7 @@ export function buildCheck(
     findings,
     checker_reply_excerpt:
       executionStatus !== 'completed' && typeof raw === 'string'
-        ? points(raw).slice(0, MAX_CHECKER_REPLY_EXCERPT).join('')
+        ? codePoints(raw).slice(0, MAX_CHECKER_REPLY_EXCERPT).join('')
         : null,
     ...newFacts,
   };

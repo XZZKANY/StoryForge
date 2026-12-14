@@ -13,14 +13,14 @@ import type { AppDialogApi } from '../src/components/app/AppDialog';
 import { useFileTreeActions, type FileTreeActions } from '../src/components/app/useFileTreeActions';
 import { countsAsChapter } from '../src/lib/api/manuscript-paths';
 import { copyName } from '../src/lib/fs-path-ops';
-import { TauriFileSystem, type FileEntry } from '../src/lib/tauri-fs';
+import { TauriFileSystem, type FileEntry } from '../src/lib/host/tauri-fs';
 import { emitToast, type ToastAction } from '../src/lib/toast';
 import { recordRenameLineage } from '../src/lib/versions';
 
-vi.mock('../src/lib/tauri-fs', () => ({
+vi.mock('../src/lib/host/tauri-fs', () => ({
   TauriFileSystem: {
-    pathExists: vi.fn(async () => false),
-    listDir: vi.fn(async () => []),
+    projectPathExists: vi.fn(async () => false),
+    listProjectDir: vi.fn(async () => []),
     readProjectFile: vi.fn(async () => ''),
     writeFile: vi.fn(async () => undefined),
     writeFileIfUnchanged: vi.fn(async () => undefined),
@@ -96,9 +96,9 @@ function undoAction(): ToastAction {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  fsMock.pathExists.mockImplementation(async () => false);
+  fsMock.projectPathExists.mockImplementation(async () => false);
   // 宿主的递归列目录会把作品根自己也列进来。
-  fsMock.listDir.mockImplementation(async () => [
+  fsMock.listProjectDir.mockImplementation(async () => [
     dir(PROJECT),
     dir(`${PROJECT}\\正文`),
     dir(`${PROJECT}\\正文\\旧稿`),
@@ -163,7 +163,9 @@ test('移动到…：候选里没有自己所在的文件夹和 .storyforge；�
 test('移动目标已有同名：不挪，说清楚；文件夹不能移进它自己里面', async () => {
   const harness = mount();
   try {
-    fsMock.pathExists.mockImplementation(async (path) => path === `${PROJECT}\\.草稿\\第006章.md`);
+    fsMock.projectPathExists.mockImplementation(
+      async (_root, path) => path === `${PROJECT}\\.草稿\\第006章.md`,
+    );
     harness.choose.mockResolvedValueOnce(`${PROJECT}\\.草稿`);
     await act(async () => harness.actions().onMove!(CHAPTER, false));
     assert.equal(fsMock.renamePath.mock.calls.length, 0);
@@ -209,9 +211,9 @@ test('在资源管理器中显示：交给宿主；宿主拒绝就弹出原因',
   try {
     await act(async () => harness.actions().onReveal!(CHAPTER));
     assert.deepEqual(fsMock.revealInFileManager.mock.calls[0], [PROJECT, CHAPTER]);
-    fsMock.revealInFileManager.mockRejectedValueOnce(new Error('路径不在当前项目内'));
+    fsMock.revealInFileManager.mockRejectedValueOnce(new Error('路径不在当前作品内'));
     await act(async () => harness.actions().onReveal!(CHAPTER));
-    assert.match(harness.alert.mock.calls[0]![0].message, /路径不在当前项目内/);
+    assert.match(harness.alert.mock.calls[0]![0].message, /路径不在当前作品内/);
   } finally {
     harness.cleanup();
   }
@@ -224,8 +226,9 @@ test.each(['外部作者刚刚写入的内容', ''])(
     const copy = `${PROJECT}\\正文\\第006章 副本.md`;
     const original = '# 第006章\n\n原稿内容。\n';
     const disk = new Map([[CHAPTER, original]]);
-    const actual =
-      await vi.importActual<typeof import('../src/lib/tauri-fs')>('../src/lib/tauri-fs');
+    const actual = await vi.importActual<typeof import('../src/lib/host/tauri-fs')>(
+      '../src/lib/host/tauri-fs',
+    );
     const previousFixture = window.__STORYFORGE_MOCK_FS__;
     let enterRead!: () => void;
     const entered = new Promise<void>((resolve) => {
@@ -244,7 +247,7 @@ test.each(['外部作者刚刚写入的内容', ''])(
         readFile: (path) => disk.get(path) ?? '',
         writeFile: write,
       };
-      fsMock.pathExists.mockImplementation(async (path) => disk.has(path));
+      fsMock.projectPathExists.mockImplementation(async (_root, path) => disk.has(path));
       fsMock.writeFile.mockImplementation(async (_root, path, content) => write(path, content));
       fsMock.writeFileIfUnchanged.mockImplementation(actual.TauriFileSystem.writeFileIfUnchanged);
       fsMock.readProjectFile.mockImplementation(async () => {

@@ -1,7 +1,7 @@
 import { bookProfilePath, emptyBookProfile, serializeBookProfile } from '../book-profile';
-import { TauriFileSystem } from '../tauri-fs';
-import { initializeStoryProject } from './initialize';
-import { normalizeRoot } from './path';
+import { joinPath } from '../fs-path-ops';
+import { TauriFileSystem } from '../host/tauri-fs';
+import { enableStarterPlugin, initializeStoryProject } from './initialize';
 
 /** The book title is also the new directory name; never silently sanitize or rename it. */
 export function validateBlankStoryTitle(title: string): void {
@@ -35,14 +35,14 @@ export function blankStoryProjectPath(parentPath: string, title: string): string
   ) {
     throw new Error('请选择有效的本地保存位置。');
   }
-  const separator = parentPath.includes('\\') ? '\\' : '/';
-  return `${normalizeRoot(parentPath)}${separator}${title}`;
+  return joinPath(parentPath, title);
 }
 
 /** Explicit local creation only: no model request, sample prose, prompt, or overwrite. */
 export async function createBlankStoryProject(parentPath: string, title: string): Promise<string> {
   const projectPath = blankStoryProjectPath(parentPath, title);
-  if (await TauriFileSystem.pathExists(projectPath)) {
+  // 与下面建目录同一个围栏：所选的保存位置当根，新书目录是它的直接子目录。
+  if (await TauriFileSystem.projectPathExists(parentPath, projectPath)) {
     throw new Error(`目标目录已存在：${projectPath}。请换一个书名或保存位置，不会覆盖已有内容。`);
   }
   // Non-recursive root mkdir is the atomic claim, including concurrent same-name creation.
@@ -58,13 +58,13 @@ export async function createBlankStoryProject(parentPath: string, title: string)
   }
   try {
     await initializeStoryProject(projectPath);
-    const separator = projectPath.includes('\\') ? '\\' : '/';
-    await TauriFileSystem.createDir(projectPath, `${projectPath}${separator}.storyforge`, true);
+    await TauriFileSystem.createDir(projectPath, joinPath(projectPath, '.storyforge'), true);
     await TauriFileSystem.writeFile(
       projectPath,
       bookProfilePath(projectPath),
       serializeBookProfile({ ...emptyBookProfile(), title }),
     );
+    await enableStarterPlugin(projectPath);
     return projectPath;
   } catch (error) {
     // No recursive cleanup: a newly-created tree may already contain author/external writes.

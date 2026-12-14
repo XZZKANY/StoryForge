@@ -1,5 +1,12 @@
-import { cloneJson, type JsonValue } from '../kernel/json';
-import { pythonStrip } from '../kernel/pythonText';
+import { cloneJson, isObj, isPyInt, type JsonValue, type Obj } from '../kernel/json';
+import {
+  cpLen,
+  optionalString,
+  orderedUnique,
+  pythonStrip,
+  stringArgList,
+} from '../kernel/pythonText';
+import { AgentOrchestrationError } from '../kernel/reviseDelivery';
 import {
   getAgentRole,
   normalizeAgentRoleInputs,
@@ -7,20 +14,8 @@ import {
 } from '../kernel/roleCatalog';
 import { authorViewFromPayload, authorViewSummary } from './authorView';
 
-type Obj = { [key: string]: unknown };
-const isObj = (value: unknown): value is Obj =>
-  typeof value === 'object' && value !== null && !Array.isArray(value);
-const cpLen = (text: string) => Array.from(text).length;
-/** Python 的 int 包含 bool；非整数的 number 视为 float。 */
-const isPyInt = (value: unknown): value is number | boolean =>
-  typeof value === 'boolean' || (typeof value === 'number' && Number.isInteger(value));
-
-export class AgentOrchestrationError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = 'AgentOrchestrationError';
-  }
-}
+// 内核（reviseScope / reviseDelivery）与 loop 抛的必须是同一个类，agentRuntime 的 instanceof 才认得两边。
+export { AgentOrchestrationError };
 
 export const SUPPORTED_INTENTS = new Set([
   'chat.explain',
@@ -36,16 +31,6 @@ const REVIEWER_ROLES = [
   'continuity_reviewer',
 ];
 
-export const optionalString = (value: unknown): string | null =>
-  typeof value === 'string' && pythonStrip(value) ? pythonStrip(value) : null;
-export const stringArgList = (value: unknown): string[] =>
-  Array.isArray(value)
-    ? value
-        .filter((item): item is string => typeof item === 'string' && Boolean(pythonStrip(item)))
-        .map(pythonStrip)
-    : [];
-export const orderedUnique = (values: readonly string[]): string[] => [...new Set(values)];
-
 export function isConfirmWritebackRequest(userMessage: string): boolean {
   const text = pythonStrip(userMessage).toLowerCase();
   const has = (haystack: string, words: string[]) => words.some((word) => haystack.includes(word));
@@ -53,7 +38,9 @@ export function isConfirmWritebackRequest(userMessage: string): boolean {
   if (has(userMessage, ['确认写回', '接受这版', '就这版写回', '应用这版', '确认应用'])) return true;
   if (has(userMessage, ['确认', '接受']) && has(userMessage, ['当前补丁', '当前修订'])) return true;
   return (
-    (userMessage.includes('写回') || userMessage.includes('应用')) &&
+    (userMessage.includes('写回') ||
+      userMessage.includes('写进文件') ||
+      userMessage.includes('应用')) &&
     has(userMessage, ['确认', '接受', '这版', '当前补丁', '当前修订'])
   );
 }
@@ -226,10 +213,10 @@ export function controlEventType(controlType: string): string {
 const CONTROL_MESSAGES: Readonly<Record<string, string>> = {
   [APPROVE_PERMISSION_COMMAND]: '作者已批准权限请求。',
   [DENY_PERMISSION_COMMAND]: '作者已拒绝权限请求。',
-  [PAUSE_RUN]: '作者已暂停 AgentRun。',
-  [RESUME_RUN]: '作者已恢复 AgentRun。',
-  [STOP_RUN]: '作者已停止 AgentRun。',
-  [RETRY_FROM_CHECKPOINT]: '作者要求从 checkpoint 重试 AgentRun。',
+  [PAUSE_RUN]: '作者已暂停 AI。',
+  [RESUME_RUN]: '作者已恢复 AI。',
+  [STOP_RUN]: '作者已停止 AI。',
+  [RETRY_FROM_CHECKPOINT]: '作者要求 AI 从 checkpoint 重试。',
 };
 export const controlEventMessage = (controlType: string): string =>
   Object.prototype.hasOwnProperty.call(CONTROL_MESSAGES, controlType)
@@ -262,7 +249,7 @@ export function resolveExecutionResult(payload: Obj, approved: boolean): Obj {
   for (const step of (result.plan ?? []) as Obj[]) {
     if (step.step === 'permission.confirm') {
       step.status = approved ? 'completed' : 'failed';
-      step.detail = approved ? '作者已批准提案；文件写回由 Desktop 执行。' : '作者已拒绝提案。';
+      step.detail = approved ? '作者已批准提案；由 Desktop 写进文件。' : '作者已拒绝提案。';
     }
   }
   return { execution_result: result };

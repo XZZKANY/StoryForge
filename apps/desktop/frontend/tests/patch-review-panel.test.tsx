@@ -8,8 +8,10 @@ import { __getLastDiffEditor } from 'monaco-editor';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-import { buildPatchReviewTraceTitle, PatchReviewPanel } from '../src/components/PatchReviewPanel';
+import { PatchReviewPanel } from '../src/components/editor/PatchReviewPanel';
+import { buildPatchReviewTraceTitle } from '../src/components/editor/patch-review-text';
 import type { AssistantFileSuggestion } from '../src/lib/assistant-suggestions';
+import { DiskDriftError } from '../src/lib/host-file-errors';
 import { buildPatchHunks, type PatchHunk } from '../src/lib/patch-hunks';
 
 function sampleSuggestion(
@@ -34,7 +36,7 @@ function sampleSuggestion(
 
 test('buildPatchReviewTraceTitle packs engineering fields', () => {
   const title = buildPatchReviewTraceTitle(sampleSuggestion());
-  assert.match(title, /补丁 patch-42/);
+  assert.match(title, /修订 patch-42/);
   assert.match(title, /会话 7/);
   assert.match(title, /deepseek-v4/);
   assert.match(title, /iss-1/);
@@ -74,7 +76,7 @@ test('patch panel main text is author-facing without Patch/Session labels', () =
   assert.doesNotMatch(html, /data-testid="patch-meta"[^>]*>[\s\S]*iss-1/);
 
   assert.match(html, /data-testid="patch-trace"/);
-  assert.match(html, /title="补丁 patch-42 · 会话 7 · deepseek-v4 · iss-1, iss-2"/);
+  assert.match(html, /title="修订 patch-42 · 会话 7 · deepseek-v4 · iss-1, iss-2"/);
 
   assert.match(html, /data-testid="suggestion-accept"/);
   assert.match(html, /保存旁注/);
@@ -113,7 +115,7 @@ test('trace title omits missing optional fields', () => {
       issueIds: [],
     }),
   );
-  assert.equal(title, '补丁 patch-42');
+  assert.equal(title, '修订 patch-42');
 });
 
 /**
@@ -198,7 +200,7 @@ test('点「拒绝」不立即否掉，先问该怎么改', () => {
 
 test('补丁操作有分组，展开和拒绝状态可读，拒绝输入具有独立名称', () => {
   mountPanel();
-  const group = container.querySelector('[role="group"][aria-label="补丁操作"]');
+  const group = container.querySelector('[role="group"][aria-label="修订操作"]');
   assert.ok(group);
   assert.equal(group.querySelectorAll('button').length, 4);
   // 补丁一来审阅就占满编辑区；Esc 或「收起对比」收成一条操作栏，再点「查看对比」展开。
@@ -402,6 +404,64 @@ test('U-24：定位类拒写每次结果都一样，不再提示可重试，指�
   // 对照：写盘失败这类偶发错误仍提示可重试。
   render('接受失败: 写回失败');
   assert.equal(status(), '操作失败：接受失败: 写回失败，可重试');
+});
+
+test('漂移拒写按错误类型认：DiskDriftError 不提示可重试，同样的字换成普通错误照常提示', () => {
+  const drift = '磁盘内容已变化，已拒绝覆盖；请重新读取并处理冲突: D:/书/正文/第01章.md';
+  const render = (cause: unknown) =>
+    act(() => {
+      root.render(
+        <PatchReviewPanel
+          suggestion={sampleSuggestion()}
+          editorFontSize={14}
+          editorFontFamily="test-font"
+          onAccept={() => undefined}
+          onAcceptHunk={() => undefined}
+          onReject={() => undefined}
+          onSaveNote={() => undefined}
+          onRetryWithoutKnowledge={() => undefined}
+          error={`接受失败: ${drift}`}
+          errorCause={cause}
+        />,
+      );
+    });
+  const status = () => byTestId('patch-action-status')?.textContent ?? '';
+
+  render(new DiskDriftError(drift));
+  assert.equal(status(), `操作失败：接受失败: ${drift}`);
+  render(new Error(drift));
+  assert.equal(status(), `操作失败：接受失败: ${drift}，可重试`);
+});
+
+test('面板自己接住的漂移拒写同样不提示可重试', async () => {
+  let rejectAccept!: (error: Error) => void;
+  act(() => {
+    root.render(
+      <PatchReviewPanel
+        suggestion={sampleSuggestion()}
+        editorFontSize={14}
+        editorFontFamily="test-font"
+        onAccept={() =>
+          new Promise<void>((_resolve, reject) => {
+            rejectAccept = reject;
+          })
+        }
+        onAcceptHunk={() => undefined}
+        onReject={() => undefined}
+        onSaveNote={() => undefined}
+        onRetryWithoutKnowledge={() => undefined}
+      />,
+    );
+  });
+
+  click('suggestion-accept');
+  await act(async () => {
+    rejectAccept(new DiskDriftError('磁盘内容已变化，已拒绝覆盖'));
+  });
+  assert.equal(
+    byTestId('patch-action-status')?.textContent,
+    '操作失败：磁盘内容已变化，已拒绝覆盖',
+  );
 });
 
 test('确认键的字面随有没有话说而变', () => {
@@ -783,7 +843,7 @@ test('逐处接受挂在对比区每处改动的正下方，按钮带「第 N �
   assert.match(buttons[0].textContent ?? '', /第 1 处 · 第 1 行/);
   assert.match(buttons[1].textContent ?? '', /第 2 处 · 第 4 行/);
   assert.equal(
-    byTestId('patch-controls')!.querySelector('[aria-label="补丁分块操作"]'),
+    byTestId('patch-controls')!.querySelector('[aria-label="修订分块操作"]'),
     null,
     '能定位的都进了 zone，横幅不再留逐处接受那一行',
   );
@@ -899,7 +959,7 @@ test('分块接受之后：对比区里认不出位置的、冲突的留在横�
     modified.viewZones.map((zone) => zone.afterLineNumber),
     [1],
   );
-  const row = byTestId('patch-controls')!.querySelector('[aria-label="补丁分块操作"]');
+  const row = byTestId('patch-controls')!.querySelector('[aria-label="修订分块操作"]');
   assert.ok(row, '定位不到的留在横幅一行');
   assert.match(row.textContent ?? '', /2 处无法定位/);
   const rowButtons = [

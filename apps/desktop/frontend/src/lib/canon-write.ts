@@ -7,7 +7,7 @@
  */
 
 import { readCanonDeclaration, serializeCanon, type CanonDeclaration } from './canon-merge';
-import { TauriFileSystem } from './tauri-fs';
+import { TauriFileSystem } from './host/tauri-fs';
 import { snapshotBeforeWrite } from './versions';
 
 type Canon = CanonDeclaration['canon'];
@@ -59,8 +59,8 @@ async function undoCanonWrite(
   before: CanonDeclaration,
   written: string,
 ): Promise<void> {
-  const current = (await TauriFileSystem.pathExists(before.path))
-    ? await TauriFileSystem.readFile(before.path)
+  const current = (await TauriFileSystem.projectPathExists(projectPath, before.path))
+    ? await TauriFileSystem.readProjectFile(projectPath, before.path)
     : null;
   if (current !== written) {
     throw new Error('canon.json 之后又改过，不能直接撤销；写入前的那一份在版本记录里。');

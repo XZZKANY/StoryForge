@@ -8,7 +8,7 @@ import {
   setBranchHead,
   type BranchInfo,
 } from '../branches';
-import { TauriFileSystem, type DiskBaseline } from '../tauri-fs';
+import { TauriFileSystem, type DiskBaseline } from '../host/tauri-fs';
 import { snapshotBeforeWrite } from '../versions';
 import { performReceiptedWriteback } from '../writeback-receipts';
 import type { WritebackReceipt } from '../writeback-receipt-types';
@@ -47,7 +47,7 @@ export async function performKnowledgeWriteback(
         !(normalizedCurrent === null && patch.before === '') &&
         normalizedCurrent !== normalizedBefore
       ) {
-        throw new Error('知识文件已变化，且没有可核对的写回回执，请重新生成 diff 后再确认');
+        throw new Error('知识文件已变化，且没有可核对的写入回执，请重新生成对比后再确认');
       }
     },
     snapshot: effects.snapshot,
@@ -103,7 +103,7 @@ export async function applyKnowledgePatch(
   };
   return performKnowledgeWriteback(patch, {
     readCurrent: async () => {
-      const exists = await TauriFileSystem.pathExists(patch.file_path);
+      const exists = await TauriFileSystem.projectPathExists(projectRoot, patch.file_path);
       const current = exists
         ? await TauriFileSystem.readProjectFile(projectRoot, patch.file_path)
         : null;

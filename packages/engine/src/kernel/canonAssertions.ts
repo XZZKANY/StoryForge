@@ -1,6 +1,6 @@
 import { FsToolError } from './fsTools';
 import { isJsonObject, type JsonObject, type JsonValue } from './json';
-import { PYTHON_WHITESPACE, pythonStrip } from './pythonText';
+import { cpSlice, PYTHON_WHITESPACE, pythonStrip } from './pythonText';
 
 const ASSERTION_LABELS: Readonly<Record<string, string>> = {
   author_setting: '作者设定',
@@ -25,7 +25,7 @@ export const ASSERTION_METADATA_PROPERTIES = {
       type: 'object',
       properties: {
         quote: { type: 'string', minLength: 1 },
-        path: { type: 'string', description: '项目相对路径（可选），不可越界。' },
+        path: { type: 'string', description: '作品内相对路径（可选），不可越界。' },
         start_line: { type: 'integer', minimum: 1 },
         end_line: { type: 'integer', minimum: 1 },
       },
@@ -41,7 +41,6 @@ const own = (entry: JsonObject, key: string) =>
   Object.prototype.hasOwnProperty.call(entry, key) ? entry[key] : undefined;
 const splitWords = (text: string) =>
   text.split(new RegExp(`${PYTHON_WHITESPACE}+`, 'u')).filter(Boolean);
-const slicePoints = (text: string, end: number) => Array.from(text).slice(0, end).join('');
 
 /** 原样保留已给出的字段，不替历史声明补造来源。 */
 export function assertionMetadata(entry: JsonObject): JsonObject {
@@ -74,7 +73,7 @@ export function normalizeAssertionMetadata(entry: JsonObject, label: string): Js
     const rawPath = own(source, 'path');
     if (rawPath !== undefined) {
       if (typeof rawPath !== 'string' || !pythonStrip(rawPath))
-        throw new FsToolError(`${sourceLabel}.path 必须是非空项目相对路径。`);
+        throw new FsToolError(`${sourceLabel}.path 必须是非空的作品内相对路径。`);
       const path = rawPath.replace(/\\/g, '/');
       const parts = path.split('/').filter((part) => part !== '' && part !== '.');
       if (
@@ -85,7 +84,7 @@ export function normalizeAssertionMetadata(entry: JsonObject, label: string): Js
         path.includes(':') ||
         path.includes('\u0000')
       )
-        throw new FsToolError(`${sourceLabel}.path 必须是项目内相对路径。`);
+        throw new FsToolError(`${sourceLabel}.path 必须是作品内相对路径。`);
     }
     for (const key of ['start_line', 'end_line']) {
       const line = own(source, key);
@@ -119,7 +118,7 @@ export function renderAssertionMetadata(entry: JsonObject): string {
   const refs = sources.slice(0, 2).map((source) => {
     const path = own(source, 'path');
     let location =
-      typeof path === 'string' ? slicePoints(splitWords(path).join(' '), 160) : '位置未提供';
+      typeof path === 'string' ? cpSlice(splitWords(path).join(' '), 160) : '位置未提供';
     const start = own(source, 'start_line');
     const end = own(source, 'end_line');
     if (isInt(start)) {
@@ -127,7 +126,7 @@ export function renderAssertionMetadata(entry: JsonObject): string {
       if (isInt(end) && end !== start) location += `–${end}`;
     }
     const quote = splitWords(own(source, 'quote') as string).join(' ');
-    const snippet = slicePoints(quote, 120) + (Array.from(quote).length > 120 ? '…' : '');
+    const snippet = cpSlice(quote, 120) + (Array.from(quote).length > 120 ? '…' : '');
     return `${location}「${snippet}」`;
   });
   const omitted = sources.length > 2 ? `；另 ${sources.length - 2} 条依据未展开` : '';

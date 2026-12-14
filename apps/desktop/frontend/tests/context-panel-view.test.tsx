@@ -37,7 +37,7 @@ vi.mock('../src/lib/smoke', async (load) => ({
   registerSmokeProjectLoader: () => () => {},
 }));
 
-import { ChatWindow } from '../src/components/ChatWindow';
+import { ChatWindow } from '../src/components/chat-window/ChatWindow';
 import { ContextPanel } from '../src/components/chat-window/ContextPanel';
 import { stepFromToolTraceEvent } from '../src/components/chat-window/agent-step-mapping';
 import { AUTHOR_INSTRUCTIONS_TEMPLATE } from '../src/components/chat-window/useAgentInstructions';
@@ -59,7 +59,7 @@ import {
   REQUEST_OPEN_FILE_EVENT,
   type OpenFileRequest,
 } from '../src/lib/assistant-events';
-import { FS_MUTATION_EVENT, TauriFileSystem } from '../src/lib/tauri-fs';
+import { FS_MUTATION_EVENT, TauriFileSystem } from '../src/lib/host/tauri-fs';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -188,7 +188,7 @@ test('这一轮没读文件时给一句空状态', async () => {
 });
 
 test('长期规矩没有时「新建」：先建目录再写说明，然后在编辑器打开', async () => {
-  const exists = vi.spyOn(TauriFileSystem, 'pathExists').mockResolvedValue(false);
+  const exists = vi.spyOn(TauriFileSystem, 'projectPathExists').mockResolvedValue(false);
   const mkdir = vi.spyOn(TauriFileSystem, 'createDir').mockResolvedValue();
   const write = vi.spyOn(TauriFileSystem, 'writeFile').mockResolvedValue();
   await renderPanel(null);
@@ -196,7 +196,7 @@ test('长期规矩没有时「新建」：先建目录再写说明，然后在�
   expect($('context-instructions-open')).toBeNull();
 
   await click($('context-instructions-create'));
-  expect(exists).toHaveBeenCalledWith(RULES);
+  expect(exists).toHaveBeenCalledWith(ROOT, RULES);
   expect(mkdir).toHaveBeenCalledWith(ROOT, `${ROOT}\\.storyforge`, true);
   expect(write).toHaveBeenCalledWith(ROOT, RULES, AUTHOR_INSTRUCTIONS_TEMPLATE);
   expect(mkdir.mock.invocationCallOrder[0]).toBeLessThan(write.mock.invocationCallOrder[0]);
@@ -204,7 +204,7 @@ test('长期规矩没有时「新建」：先建目录再写说明，然后在�
 });
 
 test('「新建」碰上已有的文件不覆盖，直接打开', async () => {
-  vi.spyOn(TauriFileSystem, 'pathExists').mockResolvedValue(true);
+  vi.spyOn(TauriFileSystem, 'projectPathExists').mockResolvedValue(true);
   const write = vi.spyOn(TauriFileSystem, 'writeFile').mockResolvedValue();
   await renderPanel(null);
   await click($('context-instructions-create'));
@@ -371,8 +371,8 @@ test('技能：插件技能带插件小标、不可点；skill.read 读过的作
   ]);
 });
 
-test('技能：没有时一行说明，「新建」给三个模板，建到 技能/<名字>.md 并打开', async () => {
-  const exists = vi.spyOn(TauriFileSystem, 'pathExists').mockResolvedValue(false);
+test('技能：没有时一行说明，「新建」只给本书禁用词模板，建到 技能/<名字>.md 并打开', async () => {
+  const exists = vi.spyOn(TauriFileSystem, 'projectPathExists').mockResolvedValue(false);
   const mkdir = vi.spyOn(TauriFileSystem, 'createDir').mockResolvedValue();
   const write = vi.spyOn(TauriFileSystem, 'writeFile').mockResolvedValue();
   await renderPanel(null);
@@ -384,15 +384,13 @@ test('技能：没有时一行说明，「新建」给三个模板，建到 技�
 
   await click($('context-skills-create'));
   expect(menuItems().map((node) => node.textContent)).toEqual([
-    '立项流程作者问「下一步干什么」，或世界观、总纲、人物刚写完一份时',
-    '审稿口径作者让你审稿、挑毛病或评价一章时',
     '本书禁用词起草、修订、续写正文时（把禁用词写进给起草或修订的 instruction）',
   ]);
 
-  const file = `${ROOT}\\技能\\立项流程.md`;
+  const file = `${ROOT}\\技能\\本书禁用词.md`;
   await click(menuItems()[0]);
   expect(menuItems()).toEqual([]);
-  expect(exists).toHaveBeenCalledWith(file);
+  expect(exists).toHaveBeenCalledWith(ROOT, file);
   expect(mkdir).toHaveBeenCalledWith(ROOT, `${ROOT}\\技能`, true);
   expect(write).toHaveBeenCalledWith(ROOT, file, SKILL_TEMPLATES[0].content);
   expect(mkdir.mock.invocationCallOrder[0]).toBeLessThan(write.mock.invocationCallOrder[0]);
@@ -400,45 +398,39 @@ test('技能：没有时一行说明，「新建」给三个模板，建到 技�
   expect(SKILL_TEMPLATES[0].content).toBe(
     [
       '---',
-      '名字：立项流程',
-      '什么时候用：作者问「下一步干什么」，或世界观、总纲、人物刚写完一份时',
+      '名字：本书禁用词',
+      '什么时候用：起草、修订、续写正文时（把禁用词写进给起草或修订的 instruction）',
       '---',
-      '# 立项流程',
+      '# 本书禁用词',
       '',
-      '按这个顺序立项，一步做完再提下一步；作者说跳过就跳过。',
+      '下面的词和说法不要出现在正文里；修订时看到就换掉。',
       '',
-      '1. 世界观：`设定/` 里有一份写清时代、地理、力量体系或社会规则的文件。',
-      '2. 总纲：`大纲/总纲.md` 写清主线、结局方向、分卷或分阶段。',
-      '3. 主要人物：`人物/主要人物.md` 写清主角和两三个关键配角的目标、缺陷、关系。',
-      '4. 第一章章纲：第一章发生什么、停在哪里。',
-      '5. 开写第一章。',
-      '',
-      '每完成一步，回复里用一句话说下一步是什么，问作者要不要现在做。一次只起草一份。',
+      '- （一行写一个）',
       '',
     ].join('\n'),
   );
 });
 
 test('技能：新建碰上同名文件不覆盖，直接打开', async () => {
-  vi.spyOn(TauriFileSystem, 'pathExists').mockResolvedValue(true);
+  vi.spyOn(TauriFileSystem, 'projectPathExists').mockResolvedValue(true);
   const mkdir = vi.spyOn(TauriFileSystem, 'createDir').mockResolvedValue();
   const write = vi.spyOn(TauriFileSystem, 'writeFile').mockResolvedValue();
   loadSkills.mockResolvedValue([skill('审稿口径', '作者让你审稿时')]);
   await renderPanel(null);
   await click($('context-skills-create'));
-  await click(menuItems()[2]);
+  await click(menuItems()[0]);
   expect(mkdir).not.toHaveBeenCalled();
   expect(write).not.toHaveBeenCalled();
   expect(opened).toEqual([`${ROOT}\\技能\\本书禁用词.md`]);
 });
 
-test('技能：三个模板的头部都认得出名字和什么时候用', () => {
+test('技能：模板只剩本书禁用词（立项流程、审稿口径归起书基础包），头部认得出名字和什么时候用', () => {
   for (const item of SKILL_TEMPLATES) {
     expect(
       item.content.startsWith(`---\n名字：${item.name}\n什么时候用：${item.when}\n---\n`),
     ).toBe(true);
   }
-  expect(SKILL_TEMPLATES.map((item) => item.name)).toEqual(['立项流程', '审稿口径', '本书禁用词']);
+  expect(SKILL_TEMPLATES.map((item) => item.name)).toEqual(['本书禁用词']);
 });
 
 test('技能：写盘广播只在技能文件夹变了时重读', async () => {

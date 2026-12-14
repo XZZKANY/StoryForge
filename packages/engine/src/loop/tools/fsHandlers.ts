@@ -2,6 +2,7 @@ import { pythonCasefold } from '../../kernel/casefold';
 import { fsList, fsSearch } from '../../kernel/fsProjectTools';
 import { fsRead, FsToolError } from '../../kernel/fsTools';
 import type { JsonObject, JsonValue } from '../../kernel/json';
+import { isObj, type Obj } from '../../kernel/json';
 import { buildLlmContextSnapshot, llmContextSnapshotTraceSummary } from '../../kernel/llmContext';
 import { llmContextSnapshotToPromptContextBundle } from '../../kernel/llmPromptContext';
 import {
@@ -14,18 +15,14 @@ import {
   projectKnowledgeRead,
   projectKnowledgeSearch,
 } from '../../kernel/projectKnowledgeFiles';
-import { PYTHON_WHITESPACE } from '../../kernel/pythonText';
+import { cpLen, optionalString, PYTHON_WHITESPACE } from '../../kernel/pythonText';
 import type { PlainJson } from '../../kernel/redaction';
 import { reviewContextSummary } from '../../kernel/reviewSkills';
-import { detectIntent, optionalString, roleHints, roleMentions } from '../runPayloads';
+import { detectIntent, roleHints, roleMentions } from '../runPayloads';
 import type { ToolExecutionContext, ToolHandler, ToolResult } from './execution';
 import type { ToolDeps } from './handlerDeps';
 import { fsIntArg, requiredString } from './runtimeArguments';
 
-type Obj = { [key: string]: unknown };
-const isObj = (value: unknown): value is Obj =>
-  typeof value === 'object' && value !== null && !Array.isArray(value);
-const cpLen = (text: string) => Array.from(text).length;
 const WHITESPACE_RUN = new RegExp(`${PYTHON_WHITESPACE}+`, 'u');
 
 const completed = (
@@ -205,7 +202,7 @@ export function fsToolHandlers(deps: ToolDeps): Record<string, ToolHandler> {
       context.args._knowledge_proposal_group_created === true ||
       (await deps.artifacts.runHasArtifact(context.run.public_id, KNOWLEDGE_PROPOSAL_ARTIFACT_KIND))
     )
-      throw new FsToolError('每个 AgentRun 最多生成一组 Project Knowledge 提议。');
+      throw new FsToolError('每次 AI 运行最多生成一组 Project Knowledge 提议。');
     const root = requiredString(payload, 'project_root');
     const group = (await buildKnowledgeProposalGroup(reader, root, payload as JsonObject, {
       ...deps.proposals,

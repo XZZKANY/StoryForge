@@ -5,20 +5,20 @@ import {
   draftFileContent,
   reviseFileContent,
 } from '../../assistant/service';
-import { dumpJson } from '../../kernel/json';
+import { chapterOutlineFrom } from '../../kernel/chapterOutline';
+import { dumpJson, type Obj } from '../../kernel/json';
 import { llmContextSnapshotTraceSummary } from '../../kernel/llmContext';
 import { fullwidthCjkPunctuation } from '../../kernel/punctuation';
-import {
-  loadWritingSkills,
-  writingSkillIndex,
-  writingSkillsBlock,
-} from '../../kernel/writingSkills';
-import { buildCheck, checkPrompt } from '../chapterCheckProtocol';
+import { loadAvailableWritingStyles } from '../../kernel/availableWritingStyles';
+import { cpLen } from '../../kernel/pythonText';
+import { writingSkillIndex, writingSkillsBlock } from '../../kernel/writingSkills';
+import { buildCheck, checkOutlineFrom, checkPrompt } from '../chapterCheckProtocol';
 import { prepareChapterWritingContext } from '../chapterSourceGuard';
 import {
   briefPrompt,
   draftConversationBlock,
   draftInstruction,
+  draftOutlineBlock,
   parseBrief,
   repairInstruction,
   type BriefWritten,
@@ -27,12 +27,17 @@ import { AgentOrchestrationError } from '../runPayloads';
 import type { ToolHandler } from './execution';
 import type { ToolDeps } from './handlerDeps';
 
-type Obj = { [key: string]: unknown };
-const cpLen = (text: string) => Array.from(text).length;
-
 /** chapter.brief / draft / check / repair：写章管线的四步，各自落证据（adapters/chapter_writing_tools）。 */
 export function chapterWritingToolHandlers(deps: ToolDeps): Record<string, ToolHandler> {
-  const guardDeps = { reader: deps.reader, platform: deps.platform, secrets: deps.secrets };
+  const pluginLibraryRoot = deps.pluginLibraryRoot ?? null;
+  const guardDeps = {
+    reader: deps.reader,
+    platform: deps.platform,
+    secrets: deps.secrets,
+    pluginLibraryRoot,
+  };
+  const styles = (root: string) =>
+    loadAvailableWritingStyles(deps.reader, root, pluginLibraryRoot, deps.secrets);
 
   const brief: ToolHandler = async (context, payload) => {
     const seed = payload.seed as Obj;
@@ -40,11 +45,7 @@ export function chapterWritingToolHandlers(deps: ToolDeps): Record<string, ToolH
     const provenance = llmContextSnapshotTraceSummary(
       payload.llm_context_snapshot as Parameters<typeof llmContextSnapshotTraceSummary>[0],
     );
-    const skills = await loadWritingSkills(
-      deps.reader,
-      payload.project_root as string,
-      deps.secrets,
-    );
+    const skills = await styles(payload.project_root as string);
     let parsed: Obj;
     try {
       const chat = await chatReply(context.services.assistant, {
@@ -54,9 +55,12 @@ export function chapterWritingToolHandlers(deps: ToolDeps): Record<string, ToolH
           written,
           (payload.conversation ?? null) as string | null,
           skills.length ? writingSkillIndex(skills) : null,
+          chapterOutlineFrom(payload.chapter_outline),
+          typeof payload.book_outline === 'string' ? payload.book_outline : null,
         ),
         contextBlock: dumpJson(payload.llm_prompt_context_bundle, { ensureAscii: false }),
         assistantSessionId: context.assistantSessionId,
+        relatedRunId: context.run.id,
       });
       parsed = parseBrief(chat.reply, {
         seed,
@@ -107,10 +111,7 @@ export function chapterWritingToolHandlers(deps: ToolDeps): Record<string, ToolH
       ? confirmed.writing_skills.map(String)
       : [];
     const skillsBlock = picked.length
-      ? writingSkillsBlock(
-          await loadWritingSkills(deps.reader, payload.project_root as string, deps.secrets),
-          picked,
-        )
+      ? writingSkillsBlock(await styles(payload.project_root as string), picked)
       : null;
     const response = await draftFileContent(
       context.services.assistant,
@@ -118,6 +119,7 @@ export function chapterWritingToolHandlers(deps: ToolDeps): Record<string, ToolH
         file_path: payload.target_absolute as string,
         instruction:
           draftInstruction(confirmed) +
+          draftOutlineBlock(chapterOutlineFrom(payload.chapter_outline)) +
           (skillsBlock === null ? '' : `\n${skillsBlock}`) +
           draftConversationBlock(
             typeof payload.conversation_excerpt === 'string' ? payload.conversation_excerpt : null,
@@ -127,7 +129,7 @@ export function chapterWritingToolHandlers(deps: ToolDeps): Record<string, ToolH
         assistant_session_id: context.assistantSessionId,
         context_bundle: prepared.contextBundle,
       },
-      { preparedContext: prepared },
+      { preparedContext: prepared, relatedRunId: context.run.id },
     );
     return {
       status: 'completed',
@@ -144,13 +146,15 @@ export function chapterWritingToolHandlers(deps: ToolDeps): Record<string, ToolH
   const check: ToolHandler = async (context, payload) => {
     const confirmed = payload.brief as Obj;
     const content = payload.content as string;
+    const outline = checkOutlineFrom(payload.outline_node);
     let raw: unknown = null;
     let providerFailed = false;
     try {
       const chat = await chatReply(context.services.assistant, {
-        userMessage: checkPrompt(confirmed, content),
+        userMessage: checkPrompt(confirmed, content, outline),
         contextBlock: '',
         assistantSessionId: context.assistantSessionId,
+        relatedRunId: context.run.id,
       });
       raw = chat.reply;
     } catch (error) {
@@ -160,7 +164,10 @@ export function chapterWritingToolHandlers(deps: ToolDeps): Record<string, ToolH
         throw error;
       providerFailed = true;
     }
-    const result = buildCheck(content, confirmed, raw, { providerFailed });
+    const result = buildCheck(content, confirmed, raw, {
+      providerFailed,
+      outlineSupplied: outline !== null,
+    });
     // 通用的步骤词表没有「未完成」：精确状态留在摘要里，未完成的检查绝不显示成通过。
     const status = result.execution_status === 'completed' ? 'completed' : 'failed';
     return {
@@ -173,6 +180,7 @@ export function chapterWritingToolHandlers(deps: ToolDeps): Record<string, ToolH
           brief_id: confirmed.brief_id,
           attempt: payload.attempt,
           recheck: payload.recheck ?? false,
+          ...(outline !== null ? { outline_path: outline.path } : {}),
         },
         output_summary: {
           status: result.status,
@@ -211,7 +219,7 @@ export function chapterWritingToolHandlers(deps: ToolDeps): Record<string, ToolH
         assistant_session_id: context.assistantSessionId,
         context_bundle: prepared.contextBundle,
       },
-      { preparedContext: prepared, writtenFacts: true },
+      { preparedContext: prepared, writtenFacts: true, relatedRunId: context.run.id },
     );
     // 修复走修订链路，改到的行可能又写回半角；与起草一样统一成全角。
     const [repaired, punctuationNormalized] = fullwidthCjkPunctuation(response.after);

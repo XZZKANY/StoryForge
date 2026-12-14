@@ -53,18 +53,31 @@ vi.mock('../src/components/chat-window/useChatWindowState', async (importOrigina
     },
   };
 });
-import { ChatWindow } from '../src/components/ChatWindow';
+import { ChatWindow } from '../src/components/chat-window/ChatWindow';
 import {
   emitChapterWriteRequest,
   REQUEST_SAVE_ACTIVE_FILE_EVENT,
   SAVE_ACTIVE_FILE_DONE_EVENT,
 } from '../src/lib/assistant-events';
-import { TauriFileSystem } from '../src/lib/tauri-fs';
+import { TauriFileSystem } from '../src/lib/host/tauri-fs';
 import type { SemanticFile } from '../src/lib/project/types';
 import { TOAST_EVENT, type ToastDetail } from '../src/lib/toast';
+import { isWriteBatchCardOpen } from '../src/lib/write-batch-card';
 
 // 跨章检查用可编排的 fetch 替身（产品里在进程内引擎；这里测的是提交怎么分流）。
 vi.mock('../src/lib/api/cross-chapter', () => import('./support/http-cross-chapter-double'));
+// 批量写章卡只看开没开，计划一直排着就行，不进引擎。
+vi.mock('../src/lib/api/write-batch', () => ({
+  planWriteBatch: () => new Promise(() => {}),
+  // 打开作品时调度器查一次上一批：这里没有批量记录。
+  recoverInterruptedWriteBatch: async () => ({ recovered: false, batch: null }),
+  readWriteBatch: async () => ({
+    batch: null,
+    mismatches: [],
+    can_resume: false,
+    resume_from: null,
+  }),
+}));
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 let root: Root;
@@ -179,6 +192,27 @@ test('agentBusy / 待确认 brief / waiting run 时拦截，不发起 run 也不
   await act(async () =>
     captured.state!.setAgentRun((value) => (value ? { ...value, status: 'completed' } : null)),
   );
+  await act(async () => {
+    emitChapterWriteRequest({ targetPath: '正文/第004章.md', chapterOrdinal: 4 });
+  });
+  expect(run).toHaveBeenCalledTimes(1);
+});
+
+test('批量写章确认卡开着时拦下起草事件、对外标记卡开着（壳层据此藏「AI 起草下一章」）；关掉后恢复', async () => {
+  expect(isWriteBatchCardOpen()).toBe(false);
+  await submitComposer('/写 4-6');
+  expect(host.querySelector('[data-testid="write-batch-card"]')).not.toBeNull();
+  expect(isWriteBatchCardOpen()).toBe(true);
+  await act(async () => {
+    emitChapterWriteRequest({ targetPath: '正文/第004章.md', chapterOrdinal: 4 });
+  });
+  expect(run).not.toHaveBeenCalled();
+  expect(toasts).toEqual(['先处理当前待确认内容，再发起新的起草。']);
+
+  await act(async () =>
+    host.querySelector<HTMLButtonElement>('[data-testid="write-batch-close"]')!.click(),
+  );
+  expect(isWriteBatchCardOpen()).toBe(false);
   await act(async () => {
     emitChapterWriteRequest({ targetPath: '正文/第004章.md', chapterOrdinal: 4 });
   });
@@ -427,21 +461,34 @@ test.each([
   ['relative target', { targetFilePath: '正文/第001章.md' }],
   ['absolute target', { targetFilePath: 'D:/fixture/正文/第001章.md' }],
   ['plan fallback', { planFallback: true }],
-] as const)('chapter context retains the open setting with %s', async (_label, options) => {
+] as const)('chapter context only sends the pinned setting with %s', async (_label, target) => {
   const { useRunAuthorAgent: real } = await vi.importActual<
     typeof import('../src/components/chat-window/useRunAuthorAgent')
   >('../src/components/chat-window/useRunAuthorAgent');
   const setting = 'D:/fixture/设定/核心设定.md';
+  const outline = 'D:/fixture/大纲/总纲.md';
   const canon = '沈敬川生前是邮局稽核员。林苇与沈家无亲属关系。';
-  const list = vi
-    .spyOn(TauriFileSystem, 'listDir')
-    .mockResolvedValue([
-      { path: setting, name: '核心设定.md', extension: 'md', isDir: false, size: 100, modified: 1 },
-    ]);
+  const outlineText = '第三卷收束于邮局大火。';
+  // 只固定打开的设定：它不能因为「是当前文件」被丢掉；没固定的大纲不再由界面预先选入。
+  const options = { ...target, explicitContextPaths: ['设定/核心设定.md'] };
+  const list = vi.spyOn(TauriFileSystem, 'listProjectDir').mockImplementation(async (_root, dir) =>
+    String(dir).replaceAll('\\', '/').endsWith('fixture')
+      ? [setting, outline].map((path) => ({
+          path,
+          name: path.split('/').pop()!,
+          extension: 'md',
+          isDir: false,
+          size: 100,
+          modified: 1,
+        }))
+      : [],
+  );
   const read = vi
     .spyOn(TauriFileSystem, 'readProjectFile')
     .mockImplementation(async (_root, path) => {
-      if (path.replaceAll('\\', '/') !== setting) throw new Error(`Unexpected read: ${path}`);
+      const normalized = path.replaceAll('\\', '/');
+      if (normalized === outline) return outlineText;
+      if (normalized !== setting) throw new Error(`Unexpected read: ${path}`);
       return canon;
     });
   const send = vi
@@ -477,7 +524,10 @@ test.each([
       void realRun!('起草下一章', undefined, 'chapter.write', [], options);
     });
     expect(send).toHaveBeenCalledOnce();
-    expect(JSON.stringify(send.mock.calls[0][0].args?.context_bundle)).toContain(canon);
+    const sentBundle = JSON.stringify(send.mock.calls[0][0].args?.context_bundle);
+    expect(sentBundle).toContain(canon);
+    expect(sentBundle).not.toContain(outlineText);
+    expect(bundle.mock.calls[0][0].automatic).toBe(false);
     expect(flush).not.toHaveBeenCalled();
     expect(send.mock.calls[0][0].args?.current_file).toBeUndefined();
     expect(send.mock.calls[0][0].args?.content).toBeUndefined();
@@ -673,7 +723,7 @@ test.each([
         expect(read).not.toHaveBeenCalled();
         expect(flush).not.toHaveBeenCalled();
         expect(localState!.retryRequest).toBe(retryDescriptor);
-        expect(toasts.at(-1)).toContain(scenario.file ? '第001章.md' : '关闭当前稿件');
+        expect(toasts.at(-1)).toContain(scenario.file ? '第001章.md' : '关闭当前文件');
         await act(async () =>
           localRoot.render(<Harness key={JSON.stringify(scenario)} file={scenario.file} />),
         );

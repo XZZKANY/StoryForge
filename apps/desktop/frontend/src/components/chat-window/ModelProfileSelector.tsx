@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { usePassiveMountedRef } from '../../lib/async-guards';
 import {
   activateLlmProfile,
   listLlmProfiles,
   subscribeLlmProfiles,
   type LlmProfiles,
-} from '../../lib/desktop-llm-config';
+} from '../../lib/host/desktop-llm-config';
 import { providerTitle } from '../../lib/provider-config';
 import { ComposerMenuSelect, type ComposerMenuOption } from './ComposerMenuSelect';
 
@@ -33,7 +34,7 @@ export function ModelProfileSelector({
 }: ModelProfileSelectorProps) {
   const [list, setList] = useState<LlmProfiles | null>(null);
   const [error, setError] = useState('');
-  const aliveRef = useRef(true);
+  const aliveRef = usePassiveMountedRef();
   const readRef = useRef(0);
 
   const refresh = useCallback(() => {
@@ -48,17 +49,15 @@ export function ModelProfileSelector({
         setError(`读不到模型配置：${reason(failure)}`);
       },
     );
-  }, []);
+  }, [aliveRef]);
 
   useEffect(() => {
-    aliveRef.current = true;
     refresh();
     const unsubscribe = subscribeLlmProfiles((next) => {
       readRef.current += 1;
       setList(next);
     });
     return () => {
-      aliveRef.current = false;
       unsubscribe();
     };
   }, [refresh]);

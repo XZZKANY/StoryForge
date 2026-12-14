@@ -1,5 +1,10 @@
 import { buildGenerationSystemPrompt } from '../kernel/authorVoice';
+import {
+  loadAvailableWritingStyles,
+  writingStyleSourceKey,
+} from '../kernel/availableWritingStyles';
 import { buildSceneConstraintBlock } from '../kernel/canonContext';
+import { chapterFileOrdinal } from '../kernel/chapterOutline';
 import {
   FsToolError,
   nativeProjectPath,
@@ -8,12 +13,11 @@ import {
   resolveScopedPath,
 } from '../kernel/fsTools';
 import { GenerationSourceCapture, MAX_MANIFEST_BYTES } from '../kernel/generationSources';
-import { compareCodePoints, dumpJson, InputDomainError } from '../kernel/json';
+import { compareCodePoints, dumpJson, InputDomainError, isObj, type Obj } from '../kernel/json';
 import { PREVIOUS_FULL_MAX_CHARS, previousChapterTail } from '../kernel/previousChapter';
 import { ProjectTreeError } from '../kernel/projectTree';
 import { redactSensitiveText, type SecretContext } from '../kernel/redaction';
 import { collectSettingSources } from '../kernel/settingSources';
-import { loadWritingSkills } from '../kernel/writingSkills';
 import { sha256Hex } from '../kernel/sha256';
 import {
   writingContextFromGuardedBundle,
@@ -24,10 +28,6 @@ import { ProjectReadError, type ProjectReader } from '../readPort';
 import { AgentOrchestrationError } from './runPayloads';
 import { writingContextSourcesUnchanged } from './writingContextRecovery';
 
-type Obj = { [key: string]: unknown };
-const isObj = (value: unknown): value is Obj =>
-  typeof value === 'object' && value !== null && !Array.isArray(value);
-
 const VERSION = 2;
 const FIXED_SOURCES = [
   '.storyforge/agent-instructions.md',
@@ -36,12 +36,14 @@ const FIXED_SOURCES = [
 ];
 const MAX_SOURCE_BYTES = 4_000_000;
 const FACTS_LEDGER = '.storyforge/canon/facts.json';
-const DRIFT = 'Chapter Brief 的来源在确认期间已变化，请重新生成 Brief 后再确认。';
+const DRIFT = '章纲的来源在确认期间已变化，请重新生成章纲后再确认。';
 
 export type GuardDeps = {
   readonly reader: ProjectReader;
   readonly platform: 'windows' | 'posix';
   readonly secrets: SecretContext;
+  /** 本机插件库根目录；缺省或 null 是没有插件。拟章纲与起草两头必须给同一个，签名才对得上。 */
+  readonly pluginLibraryRoot?: string | null;
 };
 
 const identityOf = (deps: GuardDeps, root: string, target: string) =>
@@ -59,7 +61,8 @@ async function sourceSignature(
   target: string,
   paths: readonly string[],
 ): Promise<string> {
-  const { reader, platform } = deps;
+  const { reader, platform, secrets } = deps;
+  const pluginLibraryRoot = deps.pluginLibraryRoot ?? null;
   try {
     await resolveProjectRoot(reader, root);
     const files: [string, string | null][] = [];
@@ -72,9 +75,7 @@ async function sourceSignature(
         if (kind !== 'file') throw new FsToolError('来源不是文件。');
         const read = await reader.readProjectBytes(root, scoped, MAX_SOURCE_BYTES);
         if (read.bytes.length > MAX_SOURCE_BYTES)
-          throw new AgentOrchestrationError(
-            'Chapter Brief 来源超过校验上限，请缩小材料后重新生成。',
-          );
+          throw new AgentOrchestrationError('章纲来源超过校验上限，请缩小材料后重新生成。');
         digest = sha256Hex(read.bytes);
       }
       files.push([normalized, digest]);
@@ -87,18 +88,27 @@ async function sourceSignature(
         platform,
         maxChars: PREVIOUS_FULL_MAX_CHARS,
       }),
-      system: await buildGenerationSystemPrompt(reader, '', root, { platform }),
+      system: await buildGenerationSystemPrompt(reader, '', root, {
+        platform,
+        pluginLibraryRoot,
+        secrets,
+      }),
       scene: await buildSceneConstraintBlock(reader, root, absolute, { platform }),
     };
-    const settings = await collectSettingSources(reader, root, { secrets: deps.secrets });
+    const settings = await collectSettingSources(reader, root, {
+      secrets: deps.secrets,
+      ordinal: chapterFileOrdinal(target),
+    });
     if (settings !== null) values.settings = settings.block;
-    const skills = await loadWritingSkills(reader, root, deps.secrets);
-    if (skills.length) values.skills = skills.map((skill) => [skill.path, skill.sha256]);
+    // 插件写法排在作品写法之后；没有插件时这一项和以前一字不差，待确认的旧 Brief 不会因升级失效。
+    const skills = await loadAvailableWritingStyles(reader, root, pluginLibraryRoot, secrets);
+    if (skills.length)
+      values.skills = skills.map((skill) => [writingStyleSourceKey(skill), skill.sha256]);
     // 起草会带上台账里的已写事实；还没开始记账的书签名不变。
     if ((await reader.inspectProjectPath(root, FACTS_LEDGER)).targetKind !== 'missing') {
       const read = await reader.readProjectBytes(root, FACTS_LEDGER, MAX_SOURCE_BYTES);
       if (read.exceeded)
-        throw new AgentOrchestrationError('事实台账超过校验上限，请缩小后重新生成 Brief。');
+        throw new AgentOrchestrationError('事实台账超过校验上限，请缩小后重新生成章纲。');
       values.facts = sha256Hex(read.bytes);
     }
     return sha256Hex(dumpJson(values, { ensureAscii: false, sortKeys: true }));
@@ -111,7 +121,7 @@ async function sourceSignature(
       error instanceof RangeError ||
       error instanceof TypeError
     )
-      throw new AgentOrchestrationError('Chapter Brief 来源无法读取或验证，请重新生成。');
+      throw new AgentOrchestrationError('章纲来源无法读取或验证，请重新生成。');
     throw error;
   }
 }
@@ -124,7 +134,7 @@ export async function assertChapterSources(
   guard: unknown,
 ): Promise<void> {
   if (!isObj(guard) || guard.version !== VERSION)
-    throw new AgentOrchestrationError('Chapter Brief 缺少来源版本，请重新生成。');
+    throw new AgentOrchestrationError('章纲缺少来源版本，请重新生成。');
   const paths = guard.paths;
   const expected = guard.sha256;
   if (
@@ -132,7 +142,7 @@ export async function assertChapterSources(
     !paths.every((path) => typeof path === 'string') ||
     typeof expected !== 'string'
   )
-    throw new AgentOrchestrationError('Chapter Brief 来源版本无法验证，请重新生成。');
+    throw new AgentOrchestrationError('章纲来源版本无法验证，请重新生成。');
   const context = guard.context;
   const identity = await identityOf(deps, root, target);
   const oversized =
@@ -160,10 +170,20 @@ export async function assertChapterSources(
     throw new AgentOrchestrationError(DRIFT);
 }
 
-/** 冻结确认后的 Brief 背后的来源，而不只是旧 bundle 里的摘录（chapter_source_guard）。 */
+/**
+ * 冻结确认后的 Brief 背后的来源，而不只是旧 bundle 里的摘录（chapter_source_guard）。
+ * extraPaths：摘录之外另行整份带上的文件（本章细纲不在立项资料里，要单独盯着）。
+ */
 export async function captureChapterSources(
   deps: GuardDeps,
-  input: { root: string; target: string; bundle: Obj; snapshot: Obj; userMessage: string },
+  input: {
+    root: string;
+    target: string;
+    bundle: Obj;
+    snapshot: Obj;
+    userMessage: string;
+    extraPaths?: readonly string[];
+  },
 ): Promise<Obj> {
   const { root, target, bundle, snapshot } = input;
   const absolute = nativeProjectPath(root, target, deps.platform);
@@ -176,14 +196,20 @@ export async function captureChapterSources(
     secrets: deps.secrets,
   });
   const paths = new Set(FIXED_SOURCES);
-  for (const item of Array.isArray(bundle.files) ? bundle.files : []) {
-    if (!isObj(item)) continue;
-    if (String(item.path || '').startsWith('storyforge://llm-context/')) continue;
+  const relatives = [
+    ...(Array.isArray(bundle.files) ? bundle.files : [])
+      .filter(
+        (item) => isObj(item) && !String(item.path || '').startsWith('storyforge://llm-context/'),
+      )
+      .map((item) => String((item as Obj).relative_path || '')),
+    ...(input.extraPaths ?? []),
+  ];
+  for (const relative of relatives) {
     try {
-      paths.add(normalizeProjectRelativePath(String(item.relative_path || '')));
+      paths.add(normalizeProjectRelativePath(relative));
     } catch (error) {
       if (!(error instanceof FsToolError)) throw error;
-      throw new AgentOrchestrationError('Chapter Brief 的来源路径无法验证，请重新生成。');
+      throw new AgentOrchestrationError('章纲的来源路径无法验证，请重新生成。');
     }
   }
   const identity = await identityOf(deps, root, target);

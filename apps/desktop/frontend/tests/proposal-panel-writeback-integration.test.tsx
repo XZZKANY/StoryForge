@@ -7,10 +7,10 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { editor as monacoEditor, __getLastEditor, __resetMonacoStub } from 'monaco-editor';
-import { TauriFileSystem } from '../src/lib/tauri-fs';
+import { TauriFileSystem } from '../src/lib/host/tauri-fs';
 import { ToastHost } from '../src/components/shell/ToastHost';
 import { emitFileSuggestion } from '../src/lib/assistant-events';
-import { Editor } from '../src/components/Editor';
+import { Editor } from '../src/components/editor/Editor';
 
 const effects = vi.hoisted(() => ({
   snapshot: vi.fn(async () => ({ timestamp: 1, created: false })),
@@ -417,14 +417,16 @@ it.each(['typing', 'typing-undo', 'model-replacement', 'navigate'] as const)(
     await propose('', AFTER);
     const model = __getLastEditor()!.getModel()!;
     const gate = deferred<boolean>();
-    const originalExists = TauriFileSystem.pathExists;
+    const originalExists = TauriFileSystem.projectPathExists;
     const exists = vi
-      .spyOn(TauriFileSystem, 'pathExists')
-      .mockImplementation((path) => (path === FILE ? gate.promise : originalExists(path)));
+      .spyOn(TauriFileSystem, 'projectPathExists')
+      .mockImplementation((root, path) =>
+        path === FILE ? gate.promise : originalExists(root, path),
+      );
     try {
       await click('suggestion-reject');
       await click('patch-reject-confirm');
-      await observe(() => expect(exists).toHaveBeenCalledWith(FILE));
+      await observe(() => expect(exists).toHaveBeenCalledWith(PROJECT, FILE));
       if (mode === 'navigate') await navigate(OTHER, '另一个文档');
       else
         await act(async () => {
@@ -590,7 +592,7 @@ it('撤销回执已落盘但返回丢失时查证成功，不重复写入', asyn
       throw new Error('fixture lost undo response');
     });
   await click('toast-action');
-  await observe(() => expect(host.textContent).toContain('已撤销，文件回到写回前'));
+  await observe(() => expect(host.textContent).toContain('已撤销，文件回到这次写入之前'));
   expect(files.get(FILE)).toBe(BEFORE);
   expect(commit).toHaveBeenCalledTimes(1);
   expect(writes.filter((p) => p === FILE)).toHaveLength(2);
@@ -637,7 +639,7 @@ it('撤销结果未知时原地重试沿用同一操作身份，查明前不重�
   await observe(() => expect(button('toast-action').disabled).toBe(false));
   unknown = false;
   await click('toast-action');
-  await observe(() => expect(host.textContent).toContain('已撤销，文件回到写回前'));
+  await observe(() => expect(host.textContent).toContain('已撤销，文件回到这次写入之前'));
   expect(files.get(FILE)).toBe(BEFORE);
   expect(__getLastEditor()!.getValue()).toBe(BEFORE);
   await act(async () => bridge.commands.get(3)?.());

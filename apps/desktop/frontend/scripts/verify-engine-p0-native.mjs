@@ -234,7 +234,7 @@ function agentRealSummary(real) {
   const all = total(Object.values(steps).flat());
   return {
     model: real.provider?.model,
-    briefConfirmed: Boolean(real.brief),
+    briefReady: Boolean(real.brief),
     patch: real.patch
       ? { kind: real.patch.kind, chars: [...(real.patch.after ?? '')].length }
       : null,
@@ -261,14 +261,14 @@ function agentRealReport(real) {
     '# P3-8 真跑报告（TS 引擎 · 作者的模型配置 · 合成两章）',
     '',
     `- 模型：${summary.model}`,
-    `- 起草（含章纲）耗时：${real.write?.ms ?? '-'} ms + 确认后 ${real.confirm?.ms ?? '-'} ms；审稿 ${real.review?.ms ?? '-'} ms；修订 ${real.revise?.ms ?? '-'} ms`,
+    `- 起草（含章纲）耗时：${real.write?.ms ?? '-'} ms；审稿 ${real.review?.ms ?? '-'} ms；修订 ${real.revise?.ms ?? '-'} ms`,
     `- 补丁写回：${JSON.stringify(real.writeback)}`,
     '',
-    '## 1. 章纲（作者确认前）',
+    '## 1. 章纲',
     json(real.brief),
     '',
     '## 2. 起草结果',
-    `结果摘要：${agentResult({ result: { ok: true, message: real.resumed } })?.summary ?? JSON.stringify(real.confirm)}`,
+    `结果摘要：${agentResult({ result: { ok: true, message: real.resumed } })?.summary ?? JSON.stringify(result(real.write))}`,
     '',
     '写回后的第三章全文：',
     fence(real.written ?? real.patch?.after ?? '（没有产出补丁）'),
@@ -357,6 +357,23 @@ try {
     const golden = JSON.parse(
       await readFile(resolve(root, 'packages/engine/golden/p1-context.windows.json'), 'utf8'),
     );
+    // golden 不重录，派生缓存的旧版本戳要像引擎单测那样换成当前值再落盘，否则引擎不信任、重建。
+    // 换戳函数是 TS，经 Vite SSR 取原函数，不在这里另抄一份。
+    const loader = await createServer({
+      root: frontend,
+      configFile: false,
+      envFile: false,
+      logLevel: 'error',
+      cacheDir: resolve(output, 'vite-ssr-cache'),
+    });
+    let currentPresenceVersionFixture;
+    try {
+      ({ currentPresenceVersionFixture } = await loader.ssrLoadModule(
+        resolve(root, 'packages/engine/src/kernel/contextDomain.test-support.ts'),
+      ));
+    } finally {
+      await loader.close(); // 没 listen：不占端口，也不起客户端依赖扫描
+    }
     const ownedRoot = resolve(output, 'context-projects');
     await mkdir(ownedRoot);
     contextInput = { ownedRoot: ownedRoot.replaceAll('\\', '/'), projects: {} };
@@ -367,7 +384,7 @@ try {
       await mkdir(project); // exclusive: duplicate fixture identities must fail, not overwrite
       contextInput.projects[fixture.id] = project.replaceAll('\\', '/');
       commandCount += fixture.commands.length;
-      for (const [name, encoded] of Object.entries(fixture.files)) {
+      for (const [name, encoded] of Object.entries(currentPresenceVersionFixture(fixture).files)) {
         const target = ownedPath(project, name);
         const chunks = encoded.chunks.map(({ base64, repeat }) => {
           assert.ok(Number.isSafeInteger(repeat) && repeat >= 0);
@@ -1016,7 +1033,7 @@ try {
           assert.equal(result.continued.text, '合成流式回放');
           assert.equal(result.deltas.map((delta) => delta.text).join(''), '合成流式回放');
           assert.equal(result.cancelled?.name, 'RunInterrupted', 'Cancelling did not interrupt');
-          assert.equal(result.missing?.message, 'Assistant 会话不存在：999。');
+          assert.equal(result.missing?.message, 'AI 会话不存在：999。');
           assert.deepEqual(
             {
               status: result.health.status,

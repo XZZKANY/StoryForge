@@ -4,7 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, test } from 'vitest';
 import type * as monaco from 'monaco-editor';
 import { __getLastEditor, __resetMonacoStub } from 'monaco-editor';
-import { Editor } from '../src/components/Editor';
+import { Editor } from '../src/components/editor/Editor';
 
 import { useEditorFileLoader } from '../src/components/editor/useEditorFileLoader';
 import type { EditorModelCache } from '../src/components/editor/useMonacoEditor';
@@ -22,6 +22,7 @@ function Harness({ filePath }: { filePath: string | null }) {
   useLayoutEffect(() => {
     filePathRef.current = filePath;
   }, [filePath]);
+  const projectPathRef = useRef<string | null>('D:/book');
   const isDirtyRef = useRef(false);
   const autoSaveTimerRef = useRef<number | null>(null);
   const modelCacheRef = useRef<EditorModelCache>(new Map());
@@ -30,6 +31,7 @@ function Harness({ filePath }: { filePath: string | null }) {
     originalContentRef,
     issueDecorationsRef,
     filePathRef,
+    projectPathRef,
     isDirtyRef,
     autoSaveTimerRef,
     resetSuggestionWriteback: noop,

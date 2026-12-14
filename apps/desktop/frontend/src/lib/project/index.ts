@@ -1,4 +1,4 @@
-import { TauriFileSystem, type FileEntry } from '../tauri-fs';
+import { TauriFileSystem, type FileEntry } from '../host/tauri-fs';
 import { relativePathInsideProject } from './path';
 import { classifyRelativePath, emptyCounts, isProjectKnowledgeRelativePath } from './semantics';
 import type { ProjectIndex } from './types';
@@ -90,6 +90,6 @@ export function buildProjectIndexFromEntries(
 }
 
 export async function buildProjectIndex(projectPath: string): Promise<ProjectIndex> {
-  const entries = await TauriFileSystem.listDir(projectPath, true);
+  const entries = await TauriFileSystem.listProjectDir(projectPath, projectPath, true);
   return buildProjectIndexFromEntries(projectPath, entries);
 }

@@ -4,8 +4,12 @@ import React from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, test, vi } from 'vitest';
 
-import { StoryNavigator } from '../src/components/StoryNavigator';
-import { invalidateFileSystemCache, TauriFileSystem, type FileEntry } from '../src/lib/tauri-fs';
+import { StoryNavigator } from '../src/components/shell/StoryNavigator';
+import {
+  invalidateFileSystemCache,
+  TauriFileSystem,
+  type FileEntry,
+} from '../src/lib/host/tauri-fs';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -31,7 +35,7 @@ let root: ReturnType<typeof createRoot>;
 let listDir: ReturnType<typeof vi.spyOn>;
 
 beforeEach(async () => {
-  listDir = vi.spyOn(TauriFileSystem, 'listDir').mockResolvedValue(TREE);
+  listDir = vi.spyOn(TauriFileSystem, 'listProjectDir').mockResolvedValue(TREE);
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);

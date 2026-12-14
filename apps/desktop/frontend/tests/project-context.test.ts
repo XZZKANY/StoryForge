@@ -43,16 +43,16 @@ test('sample story project seeds an immediately usable local manuscript', () => 
   const projectPath = sampleStoryProjectPath(parentPath);
   const files = buildSampleStoryProjectFiles(projectPath);
 
-  assert.equal(projectPath, 'D:\\StoryForge\\Books\\StoryForge 示例项目');
+  assert.equal(projectPath, 'D:\\StoryForge\\Books\\StoryForge 示例作品');
   assert.deepEqual(
     files.map((file) => file.path),
     [
-      'D:\\StoryForge\\Books\\StoryForge 示例项目\\大纲\\总纲.md',
-      'D:\\StoryForge\\Books\\StoryForge 示例项目\\人物\\主角.md',
-      'D:\\StoryForge\\Books\\StoryForge 示例项目\\正文\\第01章.md',
+      'D:\\StoryForge\\Books\\StoryForge 示例作品\\大纲\\总纲.md',
+      'D:\\StoryForge\\Books\\StoryForge 示例作品\\人物\\主角.md',
+      'D:\\StoryForge\\Books\\StoryForge 示例作品\\正文\\第01章.md',
     ],
   );
-  assert.ok(files[0].content.includes('让对话 agent 帮忙审稿'));
+  assert.ok(files[0].content.includes('让对话 AI 帮忙审稿'));
   assert.ok(files[2].content.includes('# 第01章'));
 });
 
@@ -295,6 +295,27 @@ test('context bundle selection prioritizes pinned files and reports truncation/m
     selection.files.some((file) => file.relativePath.startsWith('质量')),
     false,
   );
+});
+
+test('pinned-only selection sends just the pins and reports no overflow for a long book', () => {
+  const projectPath = 'D:\\StoryForge\\Books\\雾港回声';
+  const index = serialProjectIndex(projectPath, 30);
+
+  const selection = selectContextBundleFiles({
+    index,
+    currentFile: `${projectPath}\\正文\\第030章.md`,
+    maxFiles: 8,
+    pinnedFiles: ['人物\\林岚.md', '不存在.md'],
+    automatic: false,
+  });
+
+  assert.deepEqual(
+    selection.files.map((file) => file.relativePath),
+    ['人物\\林岚.md'],
+  );
+  assert.equal(selection.overflowCount, 0);
+  assert.equal(selection.truncated, false);
+  assert.deepEqual(selection.missingPinnedFiles, ['不存在.md']);
 });
 
 function serialProjectIndex(projectPath: string, chapterCount: number) {

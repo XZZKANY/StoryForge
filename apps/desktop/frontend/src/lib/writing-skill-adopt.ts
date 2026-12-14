@@ -1,5 +1,5 @@
 import { resolveProjectRelativePath } from './project-context';
-import { TauriFileSystem } from './tauri-fs';
+import { TauriFileSystem } from './host/tauri-fs';
 
 /** 拆书产出的写法 skill（引擎每次拆书整份覆盖）；作者点「放进 写法/」才落进作品。 */
 export const BREAKDOWN_SKILLS_PATH = '.storyforge/analysis/writing-skills.json';
@@ -36,7 +36,7 @@ export async function adoptWritingSkills(
   const result: AdoptResult = { created: [], skipped: [] };
   for (const skill of skills) {
     const target = resolveProjectRelativePath(projectPath, skill.relativePath);
-    if (!target || (await TauriFileSystem.pathExists(target))) {
+    if (!target || (await TauriFileSystem.projectPathExists(projectPath, target))) {
       result.skipped.push(skill);
       continue;
     }

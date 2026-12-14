@@ -22,6 +22,7 @@ vi.mock('../src/lib/engine/llm', async (importOriginal) => ({
 }));
 
 import { engineAgentDeps } from '../src/lib/engine/agent';
+import { engineAssistantDeps } from '../src/lib/engine/assistant';
 import { engineRuns } from '../src/lib/engine/store';
 import { nativeProjectWriter } from '../src/lib/engine/writer';
 
@@ -49,10 +50,10 @@ describe('nativeProjectWriter', () => {
   });
 
   it('turns a Native refusal into an Error carrying its text', async () => {
-    vi.mocked(invoke).mockRejectedValue('引擎只能写项目的 .storyforge/ 目录: 正文/a.md');
+    vi.mocked(invoke).mockRejectedValue('引擎只能写入作品的 .storyforge/ 目录: 正文/a.md');
     await expect(
       nativeProjectWriter.writeProjectFile('D:/book', '正文/a.md', new Uint8Array()),
-    ).rejects.toThrow('引擎只能写项目的 .storyforge/ 目录: 正文/a.md');
+    ).rejects.toThrow('引擎只能写入作品的 .storyforge/ 目录: 正文/a.md');
   });
 });
 
@@ -114,5 +115,20 @@ describe('engineAgentDeps', () => {
       return null;
     });
     expect((await engineAgentDeps()).pluginLibraryRoot).toBeNull();
+  });
+});
+
+describe('engineAssistantDeps', () => {
+  it('passes the plugin library root to Ctrl+K / continuation, or null when the host cannot give one', async () => {
+    const library = 'C:/Users/author/AppData/Roaming/com.storyforge.ide/plugins';
+    vi.mocked(invoke).mockImplementation(async (command) =>
+      command === 'plugin_library_dir' ? library : null,
+    );
+    expect((await engineAssistantDeps()).pluginLibraryRoot).toBe(library);
+    vi.mocked(invoke).mockImplementation(async (command) => {
+      if (command === 'plugin_library_dir') throw new Error('插件库目录建不出来');
+      return null;
+    });
+    expect((await engineAssistantDeps()).pluginLibraryRoot).toBeNull();
   });
 });
