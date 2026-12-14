@@ -72,6 +72,26 @@ export function decodeUtf8(
   return (fatal ? STRICT_UTF8 : UTF8).decode(bytes);
 }
 
+/**
+ * 外来的参考书常是 GBK / GB18030 存的。严格 UTF-8 解不开、宽松解出来替换符又占到 1% 以上时按 GB18030 解；
+ * 只有零星坏字节的仍按 UTF-8：那是损坏的 UTF-8，换编码会把整份变成乱码。作品自己的文件不走这里。
+ */
+export function decodeUtf8OrGb18030(bytes: Uint8Array): string {
+  try {
+    return STRICT_UTF8.decode(bytes);
+  } catch {
+    const lenient = UTF8.decode(bytes);
+    let replaced = 0;
+    for (let i = 0; i < lenient.length; i++) if (lenient.charCodeAt(i) === 0xfffd) replaced += 1;
+    if (replaced * 100 < lenient.length) return lenient;
+    try {
+      return new TextDecoder('gb18030', { fatal: true }).decode(bytes);
+    } catch {
+      return lenient;
+    }
+  }
+}
+
 /** 去掉开头的一个 BOM。 */
 export const stripBom = (text: string): string =>
   text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;

@@ -290,6 +290,33 @@ describe('book-breakdown input range (§4.3.1): 范围外直接报错，不复�
     );
   });
 
+  // 「第1章 起点 / 内容甲 / 第2章 变化 / 内容乙」的 GBK 字节。
+  const gbkBook = new Uint8Array([
+    0xb5, 0xda, 0x31, 0xd5, 0xc2, 0x20, 0xc6, 0xf0, 0xb5, 0xe3, 0x0a, 0xc4, 0xda, 0xc8, 0xdd, 0xbc,
+    0xd7, 0x0a, 0xb5, 0xda, 0x32, 0xd5, 0xc2, 0x20, 0xb1, 0xe4, 0xbb, 0xaf, 0x0a, 0xc4, 0xda, 0xc8,
+    0xdd, 0xd2, 0xd2,
+  ]);
+
+  it('a GBK reference book is decoded and split into its chapters', async () => {
+    const { reader } = memoryProject(ROOT, { '参考/gbk.txt': fixture(gbkBook) });
+    const text = await readBreakdownSource(reader, ROOT, '参考/gbk.txt', platform);
+    expect(text).toBe('第1章 起点\n内容甲\n第2章 变化\n内容乙');
+    expect(parseChapters(text, '参考/gbk.txt').map((chapter) => chapter.title)).toEqual([
+      '第1章 起点',
+      '第2章 变化',
+    ]);
+  });
+
+  it('UTF-8 with a few bad bytes stays UTF-8 even when the bytes also read as GBK', async () => {
+    const body = '内容甲'.repeat(200);
+    const raw = new Uint8Array([...encode(body), 0xc8, 0xc8]);
+    expect(() => new TextDecoder('gb18030', { fatal: true }).decode(raw)).not.toThrow();
+    const { reader } = memoryProject(ROOT, { '参考/damaged.txt': fixture(raw) });
+    expect(await readBreakdownSource(reader, ROOT, '参考/damaged.txt', platform)).toBe(
+      body + String.fromCharCode(0xfffd, 0xfffd),
+    );
+  });
+
   it('report fields of the wrong type count as an unparseable report', async () => {
     const { reader } = memoryProject(ROOT, {
       '正文.txt': fixture(encode('第1章 a\n内容')),
