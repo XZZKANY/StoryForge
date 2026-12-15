@@ -1,6 +1,6 @@
 # StoryForge 发版清单
 
-更新时间：2026-10-30
+更新时间：2026-12-15
 
 ## 1. 适用范围
 
@@ -30,7 +30,8 @@ $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = '<生成密钥时设的密码>'
 node apps/desktop/scripts/release-build.mjs --notes output/release-<版本>/release-notes.md
 ```
 
-- 私钥默认读 `~/.storyforge-updater/storyforge-updater.key`（`TAURI_SIGNING_PRIVATE_KEY` 可指别处），公钥写在 `tauri.conf.json` 的 `plugins.updater.pubkey`（密钥 id `D30F0EF64F15504C`）。私钥不进仓库、不进 CI；丢了，已装的版本就再也收不到自动更新，只能手动重装。
+- 私钥默认读 `~/.storyforge-updater/storyforge-updater-2.key`（`TAURI_SIGNING_PRIVATE_KEY` 可指别处），公钥写在 `tauri.conf.json` 的 `plugins.updater.pubkey`（密钥 id `20EC780AEBD47B79`）。
+- 2026-12-15 换过一次钥：原来的 `storyforge-updater.key`（密钥 id `D30F0EF64F15504C`）密码忘了、签不了名，改用新钥。0.2.4、0.2.5 只认旧钥，升到 0.2.6 要手动装一次安装包；0.2.6 起认新钥。旧钥文件留着没删，想起密码也不再用它签：换回去会让 0.2.6 及以后的装机版收不到更新。私钥不进仓库、不进 CI；丢了，已装的版本就再也收不到自动更新，只能手动重装。
 - 更新说明会出现在作者的更新提示里，不能空。
 - 脚本只打 NSIS，产物放到 `output/release-<版本>/`：`StoryForge-IDE_<版本>_x64-setup.exe`（不带空格）和 `latest.json`；打印大小、SHA256 与发布命令。签名用的私钥与公钥对不上、或 `output/release-<版本>/` 里已经有同名安装包，就停下不写。
 - 只想本地验证、不发布时用 `pnpm desktop:build`（不签名，产物在 `apps/desktop/src-tauri/target/release/bundle/nsis/`）。

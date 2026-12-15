@@ -3,7 +3,7 @@
  * 出正式安装包（作者本机）：带更新签名构建 NSIS，另存到 output/release-<版本>/，并生成自动更新读的
  * latest.json。发布仍由作者亲手 gh release create（docs/operations/release-checklist.md）。
  *
- * 私钥默认读 ~/.storyforge-updater/storyforge-updater.key（TAURI_SIGNING_PRIVATE_KEY 可指别处）；
+ * 私钥默认读 ~/.storyforge-updater/storyforge-updater-2.key（TAURI_SIGNING_PRIVATE_KEY 可指别处）；
  * 密码由作者在当前终端设 TAURI_SIGNING_PRIVATE_KEY_PASSWORD，脚本只转交给 tauri，不读不存。
  *
  * 用法：node apps/desktop/scripts/release-build.mjs --notes <更新说明.md>
@@ -63,7 +63,7 @@ export function minisignKeyId(base64Text) {
 
 /** 私钥位置与密码由环境给；缺了就停下说清楚，不让 tauri 半路报错。 */
 export function signingEnvironment(environment, home, exists = existsSync) {
-  const defaultKey = resolve(home, '.storyforge-updater', 'storyforge-updater.key');
+  const defaultKey = resolve(home, '.storyforge-updater', 'storyforge-updater-2.key');
   const key = environment.TAURI_SIGNING_PRIVATE_KEY || (exists(defaultKey) ? defaultKey : null);
   if (!key)
     throw new Error(`找不到更新签名私钥：设 TAURI_SIGNING_PRIVATE_KEY，或放在 ${defaultKey}`);
