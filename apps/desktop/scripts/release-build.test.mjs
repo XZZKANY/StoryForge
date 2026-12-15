@@ -66,7 +66,7 @@ test('签名的密钥 id 与公钥对得上才算同一把钥匙', () => {
 
 test('私钥默认在 ~/.storyforge-updater，密码必须由作者在终端给', () => {
   const home = resolve('/home/author');
-  const defaultKey = resolve(home, '.storyforge-updater', 'storyforge-updater.key');
+  const defaultKey = resolve(home, '.storyforge-updater', 'storyforge-updater-2.key');
   const found = (path) => path === defaultKey;
   assert.equal(
     signingEnvironment({ TAURI_SIGNING_PRIVATE_KEY_PASSWORD: '' }, home, found)
